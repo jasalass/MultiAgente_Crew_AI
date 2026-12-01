@@ -1,42 +1,30 @@
 """Coherencia de data/evaluacion/gold.json con los proyectos, la matriz y los modelos.
 
-La regla de emparejamiento de alternativas se prueba con nombres reales que generó el
-Moderador en la EP2; metricas.py la implementará igual (gold.json, 'reglas_de_emparejamiento').
+La regla de emparejamiento de alternativas (metricas.emparejar_alternativa) se prueba con
+nombres reales que generó el Moderador en la EP2.
 """
 from __future__ import annotations
 
 import json
-import unicodedata
 from pathlib import Path
 from typing import get_args
 
 import pytest
 
+from backend.delphi.metricas import emparejar_alternativa as emparejar, resolver_gold
 from backend.delphi.models import DecisionRecomendada, Viabilidad
 from backend.delphi.project_loader import cargar_proyecto
 
 RAIZ = Path(__file__).resolve().parents[1]
 GOLD = json.loads((RAIZ / "data/evaluacion/gold.json").read_text(encoding="utf-8"))
 PROYECTOS = GOLD["proyectos"]
+RESUELTOS = resolver_gold(GOLD)
 VEREDICTOS = set(get_args(Viabilidad.model_fields["veredicto"].annotation))
 ESTADOS = set(get_args(DecisionRecomendada.model_fields["estado"].annotation))
 
 
-def _norm(texto: str) -> str:
-    sin_tildes = unicodedata.normalize("NFKD", texto.lower())
-    return " ".join("".join(c for c in sin_tildes if not unicodedata.combining(c)).split())
-
-
-def emparejar(nombre: str, alternativas: dict) -> str | None:
-    n = _norm(nombre)
-    hits = [clave for clave, alt in alternativas.items()
-            if any(_norm(s) in n for s in alt["sinonimos"]) and not any(_norm(e) in n for e in alt["excluye"])]
-    return hits[0] if len(hits) == 1 else None
-
-
 def _resuelto(clave: str) -> dict:
-    caso = PROYECTOS[clave]
-    return {**PROYECTOS[caso["igual_a"]], **caso} if "igual_a" in caso else caso
+    return RESUELTOS[clave]
 
 
 CON_DECISIONES = [(clave, d) for clave in PROYECTOS for d in _resuelto(clave)["decisiones"]]

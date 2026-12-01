@@ -188,7 +188,7 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
     - E1: errores cada 100 llamadas, por tipo y por modelo.
     - E2: `cambio_modelo` y reintentos por run.
     - E3: % de runs que terminan en `error` o `cancelado`.
-- [ ] `scripts/analizar_trazas.py`: recorre `eventos.jsonl` y `metricas.jsonl` y produce `docs/observabilidad/hallazgos.md` con los **puntos críticos**: cuellos de botella, anomalías por modelo, patrones de error y su causa raíz.
+- [ ] `scripts/analizar_trazas.py` **listo** (11 detectores, tests en `tests/test_analizar_trazas.py`); falta generar `hallazgos.md` con la corrida de línea base. Recorre `eventos.jsonl` y `metricas.jsonl` y produce `docs/observabilidad/hallazgos.md` con los **puntos críticos**: cuellos de botella, anomalías por modelo, patrones de error y su causa raíz.
 - [ ] **Correcciones con antes y después** (para IE3 e IE6). Se toma una línea base **antes** de tocar nada, se corrige y se vuelve a medir:
   1. Conteo de riesgos ("5 menciones"): comparar por similitud de embeddings o por bigramas en `consolidar_riesgos`.
   2. Umbral de consenso: comparar la discriminación entre proyectos con `umbral_iqr` 1 y 0,5.

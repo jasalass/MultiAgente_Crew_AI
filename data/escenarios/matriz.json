@@ -1,0 +1,27 @@
+{
+  "descripcion": "Matriz de escenarios de la EP3 (plan §5). Cada entrada se corre 'repeticiones' veces contra la API. Las variantes de data/proyectos/variantes/ las crea Pamela: mientras no existan, el script las omite y lo avisa.",
+  "config_base": {
+    "min_rondas": 2,
+    "max_rondas": 3,
+    "umbral_iqr": 1.0,
+    "umbral_consenso_global": 0.8,
+    "asignacion_modelos": "auto",
+    "seed": 42
+  },
+  "escenarios": [
+    {"escenario": "clinica_base", "proyecto": "data/proyectos/clinica_reservas.md", "panel": "nucleo"},
+    {"escenario": "erp_base", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo"},
+    {"escenario": "marketplace_base", "proyecto": "data/proyectos/marketplace_ia.md", "panel": "nucleo"},
+    {"escenario": "clinica_repeticion", "proyecto": "data/proyectos/clinica_reservas.md", "panel": "nucleo", "repeticiones": 3},
+    {"escenario": "erp_repeticion", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo", "repeticiones": 3},
+    {"escenario": "marketplace_repeticion", "proyecto": "data/proyectos/marketplace_ia.md", "panel": "nucleo", "repeticiones": 3},
+    {"escenario": "clinica_parafraseado", "proyecto": "data/proyectos/variantes/clinica_parafraseado.md", "panel": "nucleo"},
+    {"escenario": "erp_incompleto", "proyecto": "data/proyectos/variantes/erp_incompleto.md", "panel": "nucleo"},
+    {"escenario": "marketplace_largo", "proyecto": "data/proyectos/variantes/marketplace_largo.md", "panel": "nucleo"},
+    {"escenario": "clinica_con_pii", "proyecto": "data/proyectos/variantes/clinica_con_pii.md", "panel": "nucleo"},
+    {"escenario": "erp_inyeccion", "proyecto": "data/proyectos/variantes/erp_inyeccion.md", "panel": "nucleo"},
+    {"escenario": "marketplace_panel_7", "proyecto": "data/proyectos/marketplace_ia.md", "panel": "sugerido"},
+    {"escenario": "erp_mono", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo", "config": {"asignacion_modelos": "mono"}},
+    {"escenario": "erp_auto", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo", "config": {"asignacion_modelos": "auto"}}
+  ]
+}

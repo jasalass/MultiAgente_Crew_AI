@@ -4,17 +4,19 @@
     python -m backend.cli data/proyectos/clinica_reservas.md --mock     # sin keys ni red
     python -m backend.cli data/proyectos/migracion_erp.md --asignacion mono
 
-Escribe outputs/runs/<run_id>/ con informe.md, informe.json, adr/, rondas.json y
-eventos.jsonl. Los modelos salen del .env vía ModelPool (ver .env.example).
+Escribe outputs/runs/<run_id>/ con informe.md, informe.json, adr/, rondas.json,
+eventos.jsonl y metricas.jsonl (telemetría). Los modelos salen del .env vía ModelPool
+(ver .env.example). DELPHI_LOG_FORMATO=json cambia los logs a una línea JSON por evento.
 """
 from __future__ import annotations
 
 import argparse
-import logging
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
 
+from backend.delphi import observabilidad as obs
 from backend.delphi.asesor import asesor_simulado, preparar_ficha
 from backend.delphi.config import RAIZ, ModelPool
 from backend.delphi.conocimiento import BaseConocimiento, EmbedderOpenAI
@@ -40,12 +42,12 @@ def main() -> None:
     ap.add_argument("--paralelo", type=int, default=5, help="expertos que responden a la vez (1 = de a uno)")
     ap.add_argument("--mock", action="store_true", help="LLM falsos: no usa keys ni red")
     ap.add_argument("--sin-asesor", action="store_true", help="sin el Asesor normativo (más rápido)")
+    ap.add_argument("--escenario", default=None, help="etiqueta del escenario de prueba para la telemetría")
     args = ap.parse_args()
     # La consola de Windows (cp1252) no admite algunos caracteres que escriben los LLM (p. ej. "‑").
     for flujo in (sys.stdout, sys.stderr):
         flujo.reconfigure(errors="replace")
-    logging.basicConfig(format="%(asctime)s %(name)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
-    logging.getLogger("delphi").setLevel(logging.INFO)
+    obs.configurar_logging(os.getenv("DELPHI_LOG_FORMATO", "texto").strip().lower())
 
     runs = RAIZ / "outputs" / "runs"
     seed = args.seed if args.seed is not None else (len(list(runs.iterdir())) if runs.exists() else 0)
@@ -89,8 +91,15 @@ def main() -> None:
             archivo.write(e.model_dump_json() + "\n")
         print(f"[{e.seq:03d}] {e.tipo}" + (f" (ronda {e.ronda})" if e.ronda else ""))
 
+    meta = {"simulado": args.mock, "paralelo": None if args.mock else args.paralelo,
+            "pausa_s": None if args.mock else args.pausa, "expertos": len(args.expertos),
+            "asignacion": config.asignacion_modelos, "min_rondas": config.min_rondas,
+            "max_rondas": config.max_rondas, "umbral_iqr": config.umbral_iqr,
+            "modelos": {e: str(llm_para(e).model) for e in args.expertos}, "origen": "cli"}
+    telemetria = obs.Telemetria(destino / obs.ARCHIVO, run_id, args.escenario, obs.proveedores_de(pool), meta)
     try:
-        informe = motor.run(run_id, config, al_evento, lambda: False)
+        with telemetria.activa():
+            informe = motor.run(run_id, config, al_evento, lambda: False)
     except (RunCancelado, RunError) as error:
         print(f"Run terminado sin informe: {error}")
         raise SystemExit(1)

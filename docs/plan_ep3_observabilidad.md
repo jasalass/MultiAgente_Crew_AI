@@ -95,7 +95,7 @@ Cada llamada a un LLM y cada fase del motor escribe **una línea** en `outputs/r
   "run_id": "a1b2c3",
   "span_id": "s-0042",
   "padre": "s-0007",             // fase o ronda que lo contiene; null en la raíz
-  "tipo": "llm" | "herramienta" | "fase",
+  "tipo": "meta" | "fase" | "llm" | "herramienta" | "validacion" | "espera" | "cambio_modelo" | "recurso",
   "nombre": "experto.seguridad" | "moderador.delegar" | "asesor.investigar" | "ronda_2" | ...,
   "ronda": 2,                     // null fuera de las rondas
   "escenario": "clinica_base",    // lo fija el script de escenarios; null si es un run manual
@@ -111,9 +111,14 @@ Cada llamada a un LLM y cada fase del motor escribe **una línea** en `outputs/r
   "espera_backoff_ms": 0,
   "cambio_modelo": null,          // {"de": "...", "a": "..."} si hubo cambio
   "cpu_pct": 12.5,                // muestra de psutil al cerrar el span
-  "rss_mb": 412.0
+  "rss_mb": 412.0,
+  "chars_entrada": 12480,         // solo en "llm": largo del prompt y la respuesta, y hash del prompt
+  "chars_salida": 1650,
+  "sha256_entrada": "d2f6d48199f123f6"
 }
 ```
+
+> **Implementado** (Juan, rama `feat/obs-telemetria`). Además de los tipos previstos se agregaron `meta` (configuración del run), `validacion` (JSON válido o no, insumo de KPI-P2), `espera` (backoff, KPI-L3), `cambio_modelo` y `recurso` (muestras periódicas de CPU y RAM). La referencia completa está en [`observabilidad/telemetria.md`](observabilidad/telemetria.md).
 
 Resumen agregado que expone la API (Juan) y consume el dashboard (Jenaro):
 
@@ -123,7 +128,7 @@ GET /metricas/resumen?escenario= → KPIs agregados por modelo, escenario y run 
 GET /metricas/calidad            → precisión y consistencia (lo calcula metricas.py de Pamela)
 ```
 
-Hasta que existan los endpoints, Jenaro trabaja con un `metricas.jsonl` de ejemplo en `frontend/mocks/`, como en la EP2.
+Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar cuota, Jenaro puede levantar la API con `DELPHI_SIMULADO=true` y `DELPHI_SIMULADO_ERRORES=0.2` (para que también aparezcan errores y esperas) o guardar un `metricas.jsonl` de ejemplo en `frontend/mocks/`.
 
 **Reglas del contrato:** los logs **nunca** guardan el prompt ni la respuesta completos, solo su longitud y un hash SHA-256 (ver §6, privacidad). Cambiar este formato requiere el visto bueno de los tres, igual que `models.py`.
 
@@ -135,18 +140,18 @@ Hasta que existan los endpoints, Jenaro trabaja con un `metricas.jsonl` de ejemp
 
 **Rama:** `feat/obs-telemetria`
 
-- [ ] `backend/delphi/observabilidad.py`:
+- [x] `backend/delphi/observabilidad.py`:
   - Context manager `span(nombre, tipo, **atributos)` que mide la latencia con `time.perf_counter()`, enlaza `padre` mediante un `contextvars` y escribe la línea en `metricas.jsonl`.
   - Logging estructurado en JSON (`run_id` y `span_id` en cada línea) para reemplazar el formato de texto actual en `engine.py`, `api/main.py` y `cli.py`.
   - Muestreo de CPU y RAM del proceso con `psutil` (agregarlo a `requirements.txt`).
-- [ ] Instrumentar las llamadas a los LLM:
+- [x] Instrumentar las llamadas a los LLM. **Se usó la opción A**: CrewAI 1.15 expone los eventos y copia el contexto a sus handlers.
   - **Opción A:** un listener del bus de eventos de CrewAI (eventos de inicio, fin y falla de cada llamada al LLM). Antes hay que comprobar qué eventos expone la versión instalada (1.15).
   - **Opción B (respaldo):** envolver la llamada en `config.py` (`crear_llm` / `ModelPool._llm`) y en `llm_io.llamar_y_validar`.
   - En ambos casos: registrar los tokens desde el `usage` del proveedor y, si no viene, estimarlos con `tokens_estimados: true`; clasificar el `resultado` (429, 413, JSON inválido…), las esperas de backoff y los `cambio_modelo`.
-- [ ] Spans de **fase** en `engine.py` y `asesor.py`: asesor, cuestionario, cada ronda, agregación, decisión del Moderador e informe. Esto permite ver la ruta crítica.
-- [ ] Endpoints `GET /runs/{id}/metricas` y `GET /metricas/resumen` en `api/main.py`, leyendo los `metricas.jsonl` de `RunStore`.
-- [ ] `scripts/correr_escenarios.py`: corre la matriz de escenarios de §5 contra la API, etiqueta cada run con su `escenario` y consolida todo en `outputs/observabilidad/resumen.csv`.
-- [ ] **Métricas IE2**, calculadas en el resumen:
+- [x] Spans de **fase** en `engine.py` (el Asesor queda dentro de la fase `asesor`): asesor, cuestionario, cada ronda, agregación, decisión del Moderador e informe. Esto permite ver la ruta crítica.
+- [x] Endpoints `GET /runs/{id}/metricas` y `GET /metricas/resumen` en `api/main.py`, leyendo los `metricas.jsonl` de `RunStore`.
+- [x] `scripts/correr_escenarios.py`: corre la matriz de escenarios de §5 contra la API, etiqueta cada run con su `escenario` y consolida todo en `outputs/observabilidad/resumen.csv`.
+- [x] **Métricas IE2**, calculadas en el resumen (`kpi_operacion.py`). El costo y el % de TPM necesitan los precios y límites de cada modelo en `data/escenarios/modelos.json`:
   - L1: latencia por llamada p50, p95 y máx., por modelo y proveedor.
   - L2: duración por fase y experto más lento por ronda (ruta crítica).
   - L3: duración total del run según el escenario, el tamaño del panel (5 contra 7) y el paralelismo (`DELPHI_PARALELO` 1 contra 5).
@@ -155,7 +160,7 @@ Hasta que existan los endpoints, Jenaro trabaja con un `metricas.jsonl` de ejemp
   - R2: llamadas al LLM por run, frente a las ≈ 50 estimadas en el README §8.
   - R3: CPU y RAM pico y promedio, y tamaño en disco de `outputs/`.
   - R4: % del límite de tokens por minuto (TPM) consumido por proveedor.
-- [ ] Tests: `span` anidados, escritura concurrente desde los expertos en paralelo (con un lock) y endpoints con datos simulados.
+- [x] Tests: `span` anidados, escritura concurrente desde los expertos en paralelo (con un lock) y endpoints con datos simulados (`tests/test_observabilidad.py`).
 - [ ] **IE7, propuesta de escalabilidad** (la escribe Juan y se respalda con números del dashboard), por ejemplo:
   - Caché de respuestas del Asesor o del RAG por hash del proyecto.
   - Enrutar a los expertos según la latencia p95 observada por modelo.

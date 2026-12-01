@@ -11,6 +11,7 @@ Al terminar las rondas arma el InformeDelphi (decisiones.py, adr.py, bias.py).
 """
 from __future__ import annotations
 
+import contextvars
 import itertools
 import logging
 import re
@@ -24,6 +25,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from backend.delphi import llm_io, stats
+from backend.delphi import observabilidad as obs
 from backend.delphi.adr import construir_adrs
 from backend.delphi.anonymizer import sintetizar_argumentos
 from backend.delphi.asignacion import AFINES
@@ -184,15 +186,23 @@ def _culpa_del_moderador(error: Exception, moderadores: Any) -> bool:
 
 def con_reintentos(accion: Callable[[], Any], intentos: int = 3, espera: float = 30.0,
                    dormir: Callable[[float], None] = time.sleep) -> Any:
-    """Reintenta ante límites de tasa con espera progresiva (30 s, 60 s, ...) y lo deja en el log."""
+    """Reintenta ante límites de tasa con espera progresiva (30 s, 60 s, ...) y lo deja en el log.
+
+    Cada intento queda numerado en la telemetría (a partir del intento ya activo) y cada espera
+    se registra como tiempo perdido en backoff (KPI-L3).
+    """
+    base = obs.intento_actual()
     for n in range(intentos):
         try:
-            return accion()
+            with obs.intento(base + n):
+                return accion()
         except Exception as error:
             if n == intentos - 1 or not _es_limite_de_tasa(error) or _modelo_no_disponible(error):
                 raise
             log.warning("Límite de tasa: espero %.0f s y reintento (%d/%d). %s",
                         espera * 2 ** n, n + 2, intentos, str(error)[:160])
+            with obs.intento(base + n):
+                obs.registrar_espera(espera * 2 ** n, obs.clasificar_error(error))
             dormir(espera * 2 ** n)
 
 
@@ -226,6 +236,10 @@ def ejecutar_ronda_crewai(moderadores: Any, expertos: list[dict], llms: dict[str
     from backend.delphi.crew import crear_crew_ronda, crear_moderador, crear_tarea_experto, crear_worker
 
     def responder(n: int, e: dict) -> str:
+        with obs.span(f"delegacion.{e['id']}", agente=f"experto.{e['id']}"):
+            return _responder(n, e)
+
+    def _responder(n: int, e: dict) -> str:
         log.info("Experto %s (%s): delegando…", e["id"], _modelo(llms[e["id"]]))
 
         def correr(intentos=itertools.count()):
@@ -269,7 +283,8 @@ def ejecutar_ronda_crewai(moderadores: Any, expertos: list[dict], llms: dict[str
         for n, e in enumerate(expertos):
             if revisar_cancelacion:
                 revisar_cancelacion()                    # al salir del with se espera a los ya lanzados
-            pendientes[hilos.submit(responder, n, e)] = e["id"]
+            # copy_context: el hilo hereda el run, la ronda y el span activos (telemetría)
+            pendientes[hilos.submit(contextvars.copy_context().run, responder, n, e)] = e["id"]
             if pausa and n < len(expertos) - 1:
                 dormir(pausa)
         for listo in as_completed(pendientes):
@@ -366,7 +381,8 @@ class DelphiEngine:
         self._run_id, self._on_event, self._should_cancel = run_id, on_event, should_cancel
         self._seq = itertools.count(1)
         try:
-            return self._run(config)
+            with obs.span("run"):
+                return self._run(config)
         except (RunCancelado, RunError):
             raise
         except Exception as error:
@@ -385,8 +401,10 @@ class DelphiEngine:
 
         self._ficha = self._preparar_contexto(proyecto)
         self._revisar_cancelacion()
-        cuestionario = asegurar_item_viabilidad(acotar_cuestionario(llm_io.llamar_y_validar(
-            self._llamar_puntual, construir_prompt_cuestionario(proyecto) + bloque_ficha(self._ficha), Cuestionario)))
+        with obs.span("cuestionario", agente="moderador.cuestionario"):
+            cuestionario = asegurar_item_viabilidad(acotar_cuestionario(llm_io.llamar_y_validar(
+                self._llamar_puntual, construir_prompt_cuestionario(proyecto) + bloque_ficha(self._ficha),
+                Cuestionario)))
         self._emitir("cuestionario_generado", cuestionario.model_dump())
 
         rondas: list[ResumenRonda] = []
@@ -397,19 +415,54 @@ class DelphiEngine:
 
         for ronda in range(1, config.max_rondas + 1):
             self._revisar_cancelacion()
-            self._emitir("ronda_iniciada", {}, ronda)
+            with obs.span(f"ronda_{ronda}", ronda=ronda):
+                resumen, actuales, estadisticas = self._ronda(ronda, config, expertos, llms, anon, proyecto,
+                                                              cuestionario, previas, feedback, estadisticas_previas)
+            rondas.append(resumen)
+            respuestas.extend(actuales)
+            for r in actuales:
+                previas[r.rol] = r
+            if not resumen.continuar:
+                break
+            feedback = {"ronda": ronda, "porcentaje_consenso": resumen.porcentaje_consenso,
+                        "estadisticas": [e.model_dump() for e in estadisticas]}
+            estadisticas_previas = estadisticas
 
-            prompts = {e["id"]: self._prompt_experto(e, proyecto, cuestionario, ronda,
-                                                     previas.get(e["id"]), feedback)
-                       for e in expertos}
-            procesadas: dict[str, RespuestaExperto] = {}
+        with obs.span("informe"):
+            decisiones, por_dimension, disensos, recomendaciones = resumen_final(cuestionario, rondas)
+            with obs.span("riesgos", agente="moderador.riesgos"):
+                riesgos = consolidar_riesgos(respuestas, self._llamar_puntual, len(expertos))
+            sesgo = [SesgoModelo(**s) for s in calcular_sesgo(respuestas, cuestionario)]
+            informe = InformeDelphi(
+                proyecto=proyecto, panel=config.expertos, cuestionario=cuestionario, rondas=rondas,
+                respuestas=respuestas, decisiones=decisiones, evaluacion_por_dimension=por_dimension,
+                riesgos=riesgos, disensos=disensos, recomendaciones=recomendaciones,
+                adrs=con_contexto_normativo(construir_adrs(proyecto, cuestionario, rondas, decisiones), self._ficha),
+                sesgo_por_modelo=sesgo, avisos=self._avisos_finales(respuestas),
+                viabilidad=evaluar_viabilidad(rondas[-1], decisiones, riesgos), ficha_contexto=self._ficha)
+        self._emitir("run_finalizado", {"rondas": len(rondas)})
+        return informe
 
-            def procesar(experto_id: str, texto: str, ronda: int = ronda) -> None:
-                """Valida la respuesta de UN experto y emite respuesta_experto en el momento.
+    def _ronda(self, ronda: int, config: ConfigRun, expertos: list[dict], llms: dict[str, Any],
+               anon: dict[str, str], proyecto: Any, cuestionario: Cuestionario,
+               previas: dict[str, RespuestaExperto], feedback: dict | None,
+               estadisticas_previas: list[EstadisticaItem] | None,
+               ) -> tuple[ResumenRonda, list[RespuestaExperto], list[EstadisticaItem]]:
+        """Una ronda Delphi: consulta al panel, agrega y decide si seguir."""
+        self._emitir("ronda_iniciada", {}, ronda)
 
-                Si sigue inválida tras el reintento, se le pregunta con otro modelo (cambio_modelo):
-                un modelo gratuito que se equivoca una vez no debe abortar todo el análisis.
-                """
+        prompts = {e["id"]: self._prompt_experto(e, proyecto, cuestionario, ronda,
+                                                 previas.get(e["id"]), feedback)
+                   for e in expertos}
+        procesadas: dict[str, RespuestaExperto] = {}
+
+        def procesar(experto_id: str, texto: str) -> None:
+            """Valida la respuesta de UN experto y emite respuesta_experto en el momento.
+
+            Si sigue inválida tras el reintento, se le pregunta con otro modelo (cambio_modelo):
+            un modelo gratuito que se equivoca una vez no debe abortar todo el análisis.
+            """
+            with obs.etiqueta(f"experto.{experto_id}"):  # los reintentos quedan a nombre del experto
                 while True:                     # un modelo de respaldo tras otro, mientras haya
                     try:
                         salida = self._salida_con_reintento(texto, experto_id, prompts[experto_id],
@@ -425,61 +478,41 @@ class DelphiEngine:
                             texto = str(con_reintentos(lambda: nuevo.call(prompts[experto_id])))
                         except Exception:
                             texto = ""          # también falló: la validación pasa al siguiente modelo
-                r = RespuestaExperto(experto_id=anon[experto_id], rol=experto_id, modelo=_modelo(llms[experto_id]),
-                                     ronda=ronda, respuestas=salida.respuestas,
-                                     riesgos_detectados=salida.riesgos_detectados)
-                procesadas[experto_id] = r
-                self._emitir("respuesta_experto", r.model_dump(), ronda)
+            r = RespuestaExperto(experto_id=anon[experto_id], rol=experto_id, modelo=_modelo(llms[experto_id]),
+                                 ronda=ronda, respuestas=salida.respuestas,
+                                 riesgos_detectados=salida.riesgos_detectados)
+            procesadas[experto_id] = r
+            self._emitir("respuesta_experto", r.model_dump(), ronda)
 
-            crudo = self._ejecutar_ronda(
-                self._llm_para("moderador"), expertos, llms, prompts, pausa=self._pausa, inicio=self._turno, paralelo=self._paralelo,
-                revisar_cancelacion=self._revisar_cancelacion, al_responder=procesar,
-                cambiar_modelo=lambda experto_id, motivo, ronda=ronda: self._cambiar_modelo(
-                    experto_id, ronda, llms, motivo))
-            self._turno += len(expertos)
-            for e in expertos:            # ejecutores que no avisan por experto (tests, simulaciones)
-                if e["id"] not in procesadas:
-                    procesar(e["id"], crudo.get(e["id"], ""))
+        crudo = self._ejecutar_ronda(
+            self._llm_para("moderador"), expertos, llms, prompts, pausa=self._pausa, inicio=self._turno, paralelo=self._paralelo,
+            revisar_cancelacion=self._revisar_cancelacion, al_responder=procesar,
+            cambiar_modelo=lambda experto_id, motivo: self._cambiar_modelo(experto_id, ronda, llms, motivo))
+        self._turno += len(expertos)
+        for e in expertos:            # ejecutores que no avisan por experto (tests, simulaciones)
+            if e["id"] not in procesadas:
+                procesar(e["id"], crudo.get(e["id"], ""))
+        actuales = [procesadas[e["id"]] for e in expertos]
 
-            actuales = [procesadas[e["id"]] for e in expertos]
-            for r in actuales:
-                previas[r.rol] = r
-            respuestas.extend(actuales)
-
+        with obs.span("agregacion"):
             estadisticas, pct = self._agregar(actuales, cuestionario, config)
             estable = mediana_estable(estadisticas, estadisticas_previas)
 
-            # Solo se consulta al Moderador cuando el código no puede decidir solo.
-            propuesta = None
-            if config.min_rondas <= ronda < config.max_rondas \
-                    and pct < config.umbral_consenso_global and not estable:
+        # Solo se consulta al Moderador cuando el código no puede decidir solo.
+        propuesta = None
+        if config.min_rondas <= ronda < config.max_rondas \
+                and pct < config.umbral_consenso_global and not estable:
+            with obs.span("decision_moderador", agente="moderador.continuar"):
                 propuesta = self._proponer(ronda, config, pct)
-            continuar, motivo = decidir_continuar(ronda, config, pct, estable, propuesta)
+        continuar, motivo = decidir_continuar(ronda, config, pct, estable, propuesta)
 
-            rondas.append(ResumenRonda(ronda=ronda, estadisticas=estadisticas,
-                                       porcentaje_consenso=pct, continuar=continuar, motivo=motivo))
-            self._emitir("ronda_agregada", {"porcentaje_consenso": pct,
-                                            "estadisticas": [e.model_dump() for e in estadisticas]}, ronda)
-            self._emitir("decision_moderador", {"continuar": continuar, "motivo": motivo,
-                                                "propuesta_moderador": propuesta}, ronda)
-            if not continuar:
-                break
-            feedback = {"ronda": ronda, "porcentaje_consenso": pct,
-                        "estadisticas": [e.model_dump() for e in estadisticas]}
-            estadisticas_previas = estadisticas
-
-        decisiones, por_dimension, disensos, recomendaciones = resumen_final(cuestionario, rondas)
-        riesgos = consolidar_riesgos(respuestas, self._llamar_puntual, len(expertos))
-        sesgo = [SesgoModelo(**s) for s in calcular_sesgo(respuestas, cuestionario)]
-        informe = InformeDelphi(
-            proyecto=proyecto, panel=config.expertos, cuestionario=cuestionario, rondas=rondas,
-            respuestas=respuestas, decisiones=decisiones, evaluacion_por_dimension=por_dimension,
-            riesgos=riesgos, disensos=disensos, recomendaciones=recomendaciones,
-            adrs=con_contexto_normativo(construir_adrs(proyecto, cuestionario, rondas, decisiones), self._ficha),
-            sesgo_por_modelo=sesgo, avisos=self._avisos_finales(respuestas),
-            viabilidad=evaluar_viabilidad(rondas[-1], decisiones, riesgos), ficha_contexto=self._ficha)
-        self._emitir("run_finalizado", {"rondas": len(rondas)})
-        return informe
+        resumen = ResumenRonda(ronda=ronda, estadisticas=estadisticas,
+                               porcentaje_consenso=pct, continuar=continuar, motivo=motivo)
+        self._emitir("ronda_agregada", {"porcentaje_consenso": pct,
+                                        "estadisticas": [e.model_dump() for e in estadisticas]}, ronda)
+        self._emitir("decision_moderador", {"continuar": continuar, "motivo": motivo,
+                                            "propuesta_moderador": propuesta}, ronda)
+        return resumen, actuales, estadisticas
 
     def _avisos_finales(self, respuestas: list[RespuestaExperto]) -> list[str]:
         """Avisos del ModelPool más los que se ven en los modelos que respondieron de verdad."""
@@ -504,6 +537,7 @@ class DelphiEngine:
         if nuevo is not None:
             self._emitir("cambio_modelo", {"experto": experto_id, "anterior": _modelo(llms[experto_id]),
                                            "nuevo": _modelo(nuevo), "motivo": motivo}, ronda)
+            obs.registrar_cambio_modelo(experto_id, _modelo(llms[experto_id]), _modelo(nuevo), motivo)
         return nuevo
 
     # ----- piezas -----
@@ -513,7 +547,8 @@ class DelphiEngine:
             return None
         self._revisar_cancelacion()
         try:
-            contexto = self._asesor(proyecto, self._run_id)
+            with obs.span("asesor", agente="asesor"):
+                contexto = self._asesor(proyecto, self._run_id)
         except Exception as error:
             log.warning("El Asesor normativo falló: %s", error)
             self._avisos.append(f"El Asesor normativo no pudo preparar la ficha ({type(error).__name__}); "
@@ -551,17 +586,27 @@ class DelphiEngine:
         añade información de otros expertos, así que no rompe la independencia.
         """
         try:
-            return self._validar_salida(texto, experto_id, cuestionario)
+            salida = self._validar_salida(texto, experto_id, cuestionario)
+            obs.registrar_validacion(True, f"experto.{experto_id}")
+            return salida
         except ValueError as error:
+            obs.registrar_validacion(False, f"experto.{experto_id}", str(error))
             log.warning("Respuesta inválida de %s (%s): %s | inicio: %r | fin: %r", experto_id, _modelo(llm),
                         error, texto[:120], texto[-120:])
             if not hasattr(llm, "call"):
                 raise
             esperados = ", ".join(sorted(i.id for i in cuestionario.items))
-            segundo = str(con_reintentos(lambda: llm.call(
-                f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
-                f"Responde de nuevo SOLO el JSON y con TODOS estos item_id, exactamente una vez cada uno: {esperados}.")))
-            return self._validar_salida(segundo, experto_id, cuestionario)
+            with obs.intento(obs.intento_actual() + 1):
+                segundo = str(con_reintentos(lambda: llm.call(
+                    f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
+                    f"Responde de nuevo SOLO el JSON y con TODOS estos item_id, exactamente una vez cada uno: {esperados}.")))
+                try:
+                    salida = self._validar_salida(segundo, experto_id, cuestionario)
+                except ValueError as otro:
+                    obs.registrar_validacion(False, f"experto.{experto_id}", str(otro))
+                    raise
+                obs.registrar_validacion(True, f"experto.{experto_id}")
+                return salida
 
     def _validar_salida(self, texto: str, experto_id: str, cuestionario: Cuestionario) -> _SalidaExperto:
         try:

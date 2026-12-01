@@ -3,6 +3,10 @@
 Lo usan la CLI (--mock), la API con DELPHI_SIMULADO=true y los tests. Las respuestas
 son ficticias: sirven para probar contratos, eventos y persistencia, no para sacar
 conclusiones sobre modelos.
+
+También alimentan la telemetría (metricas.jsonl) con llamadas de proveedor "simulado" y tokens
+estimados, y con `tasa_error` > 0 simulan límites de tasa (429) con su espera: así el dashboard
+se puede desarrollar sin gastar cuota.
 """
 from __future__ import annotations
 
@@ -13,6 +17,7 @@ from collections.abc import Callable, Mapping
 from types import SimpleNamespace
 from typing import Any
 
+from backend.delphi import observabilidad as obs
 from backend.delphi.config import Bloque, ModelPool
 
 CUESTIONARIO = {
@@ -41,9 +46,15 @@ MODELOS = (("simulado-a", "Familia A (simulada)"), ("simulado-b", "Familia B (si
 
 
 def crear_simulacion(semilla: int = 7, pausa: float = 0.0,
-                     dormir: Callable[[float], None] = time.sleep) -> tuple[Callable[..., dict[str, str]], Callable[[str], str]]:
-    """(ejecutar_ronda, llamar_moderador) falsos. `pausa` simula la latencia de cada experto."""
+                     dormir: Callable[[float], None] = time.sleep,
+                     tasa_error: float = 0.0) -> tuple[Callable[..., dict[str, str]], Callable[[str], str]]:
+    """(ejecutar_ronda, llamar_moderador) falsos. `pausa` simula la latencia de cada experto.
+
+    `tasa_error`: probabilidad de que una llamada de experto choque primero con un 429 simulado.
+    Usa su propio generador: no cambia las respuestas de una semilla dada.
+    """
     azar = random.Random(semilla)
+    azar_errores = random.Random(semilla + 1)
 
     def ejecutar(moderador_llm, expertos, llms, prompts, revisar_cancelacion=None, al_responder=None, **_):
         ronda_k = any("RETROALIMENTACIÓN" in p.upper() or "FEEDBACK" in p.upper() for p in prompts.values())
@@ -52,20 +63,36 @@ def crear_simulacion(semilla: int = 7, pausa: float = 0.0,
         for e in expertos:
             if revisar_cancelacion:
                 revisar_cancelacion()
-            if pausa:
-                dormir(pausa)
-            salida[e["id"]] = json.dumps({
-                "respuestas": [{"item_id": i, "puntaje": max(1, min(5, v + azar.randint(-ruido, ruido))),
-                                "justificacion": azar.choice(JUSTIFICACIONES)} for i, v in BASE.items()],
-                "riesgos_detectados": azar.sample(RIESGOS, 2)})
+            modelo = str(getattr(llms.get(e["id"]), "model", "simulado"))
+            with obs.span(f"delegacion.{e['id']}", agente=f"experto.{e['id']}"):
+                numero = obs.intento_actual()
+                if tasa_error and azar_errores.random() < tasa_error:
+                    obs.registrar_llm(f"experto.{e['id']}", modelo, prompts[e["id"]], "", 50, resultado="http_429")
+                    obs.registrar_espera(pausa, "http_429")
+                    if pausa:
+                        dormir(pausa)
+                    numero += 1                  # la llamada que sigue es el reintento
+                inicio = time.perf_counter()
+                if pausa:
+                    dormir(pausa)
+                salida[e["id"]] = json.dumps({
+                    "respuestas": [{"item_id": i, "puntaje": max(1, min(5, v + azar.randint(-ruido, ruido))),
+                                    "justificacion": azar.choice(JUSTIFICACIONES)} for i, v in BASE.items()],
+                    "riesgos_detectados": azar.sample(RIESGOS, 2)})
+                with obs.intento(numero):
+                    obs.registrar_llm(f"experto.{e['id']}", modelo, prompts[e["id"]], salida[e["id"]],
+                                      (time.perf_counter() - inicio) * 1000)
             if al_responder:
                 al_responder(e["id"], salida[e["id"]])
         return salida
 
     def moderador(prompt: str) -> str:
         if "Diseña el cuestionario" in prompt:
-            return json.dumps(CUESTIONARIO)
-        return '{"continuar": true, "motivo": "aún hay ítems sin consenso"}'
+            respuesta = json.dumps(CUESTIONARIO)
+        else:
+            respuesta = '{"continuar": true, "motivo": "aún hay ítems sin consenso"}'
+        obs.registrar_llm(obs.agente_actual() or "moderador", "simulado-moderador", prompt, respuesta, 1)
+        return respuesta
 
     return ejecutar, moderador
 

@@ -11,6 +11,8 @@ from typing import TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from backend.delphi import observabilidad as obs
+
 T = TypeVar("T", bound=BaseModel)
 
 
@@ -50,11 +52,24 @@ def validar(texto: str, modelo: type[T]) -> T:
 
 
 def llamar_y_validar(llamar: Callable[[str], str], prompt: str, modelo: type[T]) -> T:
-    """Llama al LLM; si el JSON no valida, reintenta UNA vez incluyendo el error."""
+    """Llama al LLM; si el JSON no valida, reintenta UNA vez incluyendo el error.
+
+    Cada validación queda en la telemetría a nombre del agente activo (KPI-P2).
+    """
     texto = llamar(prompt)
     try:
-        return validar(texto, modelo)
+        resultado = validar(texto, modelo)
     except (ValueError, ValidationError) as error:
-        texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
-                       "Corrígela y responde SOLO el JSON.")
-        return validar(texto, modelo)
+        obs.registrar_validacion(False, motivo=str(error))
+        with obs.intento(obs.intento_actual() + 1):
+            texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
+                           "Corrígela y responde SOLO el JSON.")
+            try:
+                resultado = validar(texto, modelo)
+            except (ValueError, ValidationError) as otro:
+                obs.registrar_validacion(False, motivo=str(otro))
+                raise
+            obs.registrar_validacion(True)
+            return resultado
+    obs.registrar_validacion(True)
+    return resultado

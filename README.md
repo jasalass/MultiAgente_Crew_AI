@@ -444,6 +444,7 @@ MultiAgente_Crew_AI/
 ├── data/
 │   ├── plantilla_proyecto.md      # plantilla de input (§1.6)          — Juan
 │   ├── proyectos/                 # proyectos informáticos de ejemplo  — Juan
+│   ├── escenarios/matriz.json     # escenarios de prueba de la EP3     — Juan
 │   └── conocimiento/              # Ley 21.719: 140 fragmentos de la EP1 + índice vectorial (RAG)
 ├── backend/
 │   ├── delphi/
@@ -451,6 +452,8 @@ MultiAgente_Crew_AI/
 │   │   ├── config.py              # ModelPool (§3)                     — Juan
 │   │   ├── stats.py               # mediana, IQR, consenso, estabilidad, regla de recomendación — Juan
 │   │   ├── llm_io.py              # parseo/validación JSON + reintento — Juan
+│   │   ├── observabilidad.py      # telemetría: spans, llamadas LLM, recursos, logs JSON (EP3) — Juan
+│   │   ├── kpi_operacion.py       # KPI de errores, latencia y recursos con semáforo (EP3) — Juan
 │   │   ├── project_loader.py      # parseo de la plantilla → Proyecto  — Juan
 │   │   ├── experts.py             # catálogo de 10 expertos TI + sugerir_panel() — Jenaro
 │   │   ├── prompts.py             # prompts de experto: ronda 1 y ronda k — Jenaro
@@ -478,9 +481,11 @@ MultiAgente_Crew_AI/
 │   └── mocks/                     # runs falsos para desarrollar sin backend — Jenaro
 ├── scripts/
 │   ├── experimento_sesgo.py       # control mono vs auto               — Jenaro
+│   ├── correr_escenarios.py       # matriz de escenarios → KPI de operación (EP3) — Juan
 │   └── indexar_conocimiento.py    # construye el índice de la ley y la memoria (RAG)
 ├── docs/                          # arquitectura.drawio, img/ (diagramas), material_clase/
-├── outputs/runs/<run_id>/         # informe.md, adr/, rondas.json, eventos.jsonl, ficha_contexto.md
+├── outputs/runs/<run_id>/         # informe.md, adr/, rondas.json, eventos.jsonl, metricas.jsonl, ficha_contexto.md
+├── outputs/observabilidad/        # corridas de escenarios y linea_base.json (EP3)
 ├── outputs/memoria/               # memoria institucional (índice de análisis terminados)
 └── tests/
 ```
@@ -933,6 +938,15 @@ Con `USE_MOCKS=false` en el `.env`, el frontend usa la API. Para una demo sin ke
 ```powershell
 .venv\Scripts\python.exe -m scripts.indexar_conocimiento     # ~2 min con el plan gratuito de embeddings
 ```
+
+**Observabilidad (EP3):** cada análisis deja su telemetría en `outputs/runs/<run_id>/metricas.jsonl` (latencia y tokens de cada llamada al LLM, fases, reintentos, esperas, CPU y RAM). La API la expone en `GET /runs/{id}/metricas` y los KPI con semáforo en `GET /metricas/resumen`. Para correr la matriz de escenarios (con la API iniciada):
+
+```powershell
+.venv\Scripts\python.exe -m scripts.correr_escenarios --solo clinica_base erp_base marketplace_base
+.venv\Scripts\python.exe -m scripts.correr_escenarios --salida outputs/observabilidad/s14 --guardar-linea-base
+```
+
+Detalle del formato, los endpoints, los KPI y las variables en [`docs/observabilidad/telemetria.md`](docs/observabilidad/telemetria.md).
 
 **Tests:** `.venv\Scripts\python.exe -m pytest -q` (sin keys ni red).
 

@@ -7,6 +7,7 @@ probable, la corrección propuesta y los KPI que afecta. Escribe ``docs/observab
 
     python -m scripts.analizar_trazas                                  # runs reales de outputs/runs
     python -m scripts.analizar_trazas --escenario clinica_base erp_base
+    python -m scripts.analizar_trazas --solo-eventos                   # suma los runs de la EP2 (sin metricas.jsonl)
     python -m scripts.analizar_trazas --incluir-simulados --salida outputs/observabilidad/hallazgos_sim.md
     python -m scripts.analizar_trazas --json outputs/observabilidad/hallazgos.json
 
@@ -83,17 +84,30 @@ def _jsonl(ruta: Path) -> list[dict]:
     return filas
 
 
-def cargar_runs(dir_runs: Path) -> tuple[list[dict[str, Any]], int]:
+def _estado_por_eventos(eventos: list[dict]) -> str | None:
+    """Los runs de la EP2 no guardaban estado.json: se deduce del evento final."""
+    tipos = {e.get("tipo") for e in eventos}
+    return next((estado for tipo, estado in (("run_finalizado", "finalizado"), ("run_cancelado", "cancelado"),
+                                            ("error", "error")) if tipo in tipos), None)
+
+
+def _modelos_falsos(eventos: list[dict]) -> bool:
+    modelos = [str(e.get("payload", {}).get("modelo", "")) for e in eventos if e.get("tipo") == "respuesta_experto"]
+    return bool(modelos) and all(m.startswith(("mock", "simulado")) for m in modelos)
+
+
+def cargar_runs(dir_runs: Path, solo_eventos: bool = False) -> tuple[list[dict[str, Any]], int]:
     """Runs con telemetría de ``dir_runs`` y cuántas carpetas se omitieron por no tenerla."""
     runs, sin_telemetria = [], 0
     for carpeta in sorted(p for p in Path(dir_runs).iterdir() if p.is_dir()):
         registros = _jsonl(carpeta / "metricas.jsonl")
-        if not registros:
+        eventos = _jsonl(carpeta / "eventos.jsonl")
+        if not registros and not (solo_eventos and eventos):
             sin_telemetria += 1
             continue
         estado = _json(carpeta / "estado.json") or {}
         etiquetas = _json(carpeta / "etiquetas.json") or {}
-        eventos = _jsonl(carpeta / "eventos.jsonl")
+        estado.setdefault("estado", _estado_por_eventos(eventos))
         runs.append({
             "run_id": estado.get("run_id") or carpeta.name,
             "escenario": etiquetas.get("escenario") or next((r.get("escenario") for r in registros if r.get("escenario")), None),
@@ -101,7 +115,8 @@ def cargar_runs(dir_runs: Path) -> tuple[list[dict[str, Any]], int]:
             "informe": _json(carpeta / "informe.json"),
             "eventos": eventos,
             "registros": registros,
-            "simulado": metricas.es_simulado(registros),
+            "simulado": metricas.es_simulado(registros) or (not registros and _modelos_falsos(eventos)),
+            "solo_eventos": not registros,
             "kpi": kpi.resumen_run(registros, eventos, estado),
         })
     return runs, sin_telemetria
@@ -249,9 +264,10 @@ def detectar_perdida_de_familia(runs: list[dict]) -> list[Hallazgo]:
                  "motivos de los cambios de modelo: " + (", ".join(f"{m} ({n})" for m, n in motivos.most_common()) or "—")]
     if crecimiento:
         evidencia.append(f"el prompt de los expertos crece ×{fmean(crecimiento):.2f} de la ronda 1 a la 2")
-    hay_413 = any("413" in m for m in motivos)
+    # El motor anota "modelo no disponible" tanto para un 413 como para un modelo retirado (404)
+    hay_413 = any("no disponible" in m or "413" in m for m in motivos)
     causa = ("desde la ronda 2 el prompt incluye el resumen de la ronda anterior y supera el límite de tokens por "
-             "minuto del modelo (413), así que el experto cambia a otra familia" if hay_413 else
+             "minuto del modelo (413; confirmar en el log que no sea un 404), así que el experto cambia a otra familia" if hay_413 else
              "los cambios de modelo por errores persistentes reemplazan a un experto por un modelo de una familia "
              "que ya estaba en el panel")
     return [Hallazgo("H-familias", "anomalia", "alta",
@@ -318,6 +334,18 @@ def detectar_riesgos_saturados(runs: list[dict]) -> list[Hallazgo]:
                      [], afectados)]
 
 
+def _causa_de_mensaje(mensaje: str) -> str:
+    """Tipo de falla según el texto del error. "Too large" va primero: el 413 de Groq también dice rate limit."""
+    m = mensaje.lower()
+    for tipo, señales in (("petición mayor que el límite del modelo (413)", ("request too large",)),
+                          ("límite de tasa (429)", ("error code: 429", "rate limit")),
+                          ("respuesta del experto incompleta o inválida", ("no respondió", "json")),
+                          ("configuración de CrewAI", ("manager agent",))):
+        if any(s in m for s in señales):
+            return tipo
+    return "otra"
+
+
 def detectar_runs_fallidos(runs: list[dict]) -> list[Hallazgo]:
     fallidos = [r for r in runs if r.get("estado") in ("error", "cancelado")]
     if not fallidos:
@@ -325,11 +353,18 @@ def detectar_runs_fallidos(runs: list[dict]) -> list[Hallazgo]:
     mensajes = Counter(str(e.get("payload", {}).get("mensaje", "sin mensaje"))[:100]
                        for r in fallidos for e in r["eventos"] if e.get("tipo") == "error")
     errores = sum(1 for r in fallidos if r["estado"] == "error")
+    tipos = Counter(_causa_de_mensaje(str(e.get("payload", {}).get("mensaje", "")))
+                    for r in fallidos for e in r["eventos"] if e.get("tipo") == "error")
+    perdidos = [(t[-1] - t[0]).total_seconds() / 60 for r in fallidos
+                if len(t := [f for e in r["eventos"] if (f := kpi._fecha(e.get("timestamp")))]) > 1]
     return [Hallazgo("H-fallidos", "errores", "alta" if errores else "baja",
                      f"{len(fallidos)} de {len(runs)} runs no terminaron",
-                     [f"error: {errores}, cancelado: {len(fallidos) - errores}"]
+                     [f"error: {errores}, cancelado: {len(fallidos) - errores}",
+                      "por tipo de falla: " + (", ".join(f"{c} ({n})" for c, n in tipos.most_common()) or "—"),
+                      f"tiempo gastado en runs que no entregaron informe: {sum(perdidos):.1f} min"]
                      + [f"«{m}» ({n})" for m, n in mensajes.most_common(3)],
-                     "ver los mensajes de error: un mismo mensaje repetido apunta a una causa común",
+                     (f"la falla más repetida es «{tipos.most_common(1)[0][0]}»" if tipos
+                      else "sin mensajes de error registrados"),
                      "corregir la causa del mensaje más frecuente y volver a correr esos escenarios",
                      ["KPI-E2"], [r["run_id"] for r in fallidos])]
 
@@ -421,6 +456,11 @@ def a_markdown(hallazgos: list[Hallazgo], sin_hallazgos: list[str], runs: list[d
                f"- **Omitidos:** {excluidos} simulados, {sin_telemetria} sin telemetría (anteriores a la EP3)",
                f"- **Hallazgos:** {len(hallazgos)} "
                f"({', '.join(f'{n} {s}' for s, n in Counter(h.severidad for h in hallazgos).items()) or 'ninguno'})", ""]
+    previos = sum(1 for r in runs if r.get("solo_eventos"))
+    if previos:
+        lineas += [f"> **Análisis preliminar.** {previos} de {len(runs)} runs son anteriores a la telemetría: solo tienen "
+                   "eventos, sin latencia, tokens ni errores por llamada. No es la línea base de S14, y sus fallas pueden "
+                   "estar ya corregidas en el código actual.", ""]
     if not runs:
         lineas += ["No hay runs para analizar. Corre los escenarios con `scripts/correr_escenarios.py` o usa "
                    "`--incluir-simulados`.", ""]
@@ -438,7 +478,7 @@ def a_markdown(hallazgos: list[Hallazgo], sin_hallazgos: list[str], runs: list[d
         lineas += [f"- {e}" for e in h.evidencia]
         lineas += ["", f"**Causa raíz probable:** {h.causa_raiz}.", "", f"**Corrección propuesta:** {h.correccion}.", "",
                    f"**Runs:** {', '.join(f'`{r}`' for r in h.runs[:8])}{' …' if len(h.runs) > 8 else ''}", ""]
-    lineas += ["## Comprobaciones sin hallazgos", ""] + [f"- {n}" for n in sin_hallazgos] + [""]
+    lineas += ["## Comprobaciones sin hallazgos" + (" (o sin datos para evaluarlas)" if previos else ""), ""] + [f"- {n}" for n in sin_hallazgos] + [""]
     lineas += ["---", "", "La causa raíz es la explicación más probable según los datos: antes de presentarla, "
                "confirmarla en la traza en cascada del run. Cada corrección se mide antes y después (plan §4).", ""]
     return "\n".join(lineas)
@@ -450,12 +490,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--escenario", nargs="+", help="analizar solo estos escenarios")
     ap.add_argument("--salida", type=Path, default=RAIZ / "docs" / "observabilidad" / "hallazgos.md")
     ap.add_argument("--json", type=Path, help="además, guardar los hallazgos en JSON (para el dashboard)")
+    ap.add_argument("--solo-eventos", action="store_true",
+                    help="incluir runs sin metricas.jsonl (anteriores a la telemetría), solo con sus eventos")
     ap.add_argument("--incluir-simulados", action="store_true", help="incluir los runs con LLM simulados")
     args = ap.parse_args(argv)
 
     if not args.runs.is_dir():
         ap.error(f"no existe la carpeta {args.runs}")
-    todos, sin_telemetria = cargar_runs(args.runs)
+    todos, sin_telemetria = cargar_runs(args.runs, args.solo_eventos)
     if args.escenario:
         todos = [r for r in todos if r.get("escenario") in set(args.escenario)]
     runs = [r for r in todos if args.incluir_simulados or not r["simulado"]]

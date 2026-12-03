@@ -121,16 +121,52 @@ def _riesgos_respaldo(menciones: dict[str, int]) -> list[Riesgo]:
             for texto, n in sorted(menciones.items(), key=lambda kv: -kv[1])]
 
 
+# Palabras que aparecen en casi cualquier riesgo y no dicen de qué trata
+_VACIAS = frozenset("""a al ante como con de del el en entre es la las lo los o para por que se sin su sus un una y
+    puede pueden podria falta riesgo riesgos posible debido durante proyecto sistema""".split())
+
+
+def _bigramas(texto: str) -> set[frozenset[str]]:
+    """Pares de palabras con contenido seguidas, sin importar el orden.
+
+    Cada palabra se recorta a 6 letras para juntar variantes ("migrar" y "migración").
+    """
+    raices = [w[:6] for w in _normalizar(texto).split() if w not in _VACIAS]
+    return {frozenset(par) for par in zip(raices, raices[1:]) if par[0] != par[1]}
+
+
+def contar_menciones(descripcion: str, textos_por_experto: dict[str, list[str]]) -> int:
+    """Cuántos expertos señalaron el riesgo: alguno de sus textos comparte un bigrama con la descripción.
+
+    Antes bastaba una palabra suelta en común y casi todo riesgo salía mencionado por todo el panel.
+    Mínimo 1: el grupo salió de algún texto aunque el Moderador lo haya reescrito por completo.
+    """
+    clave = _bigramas(descripcion)
+    exacto = _normalizar(descripcion)
+    return sum(1 for textos in textos_por_experto.values()
+               if any(_normalizar(t) == exacto or clave & _bigramas(t) for t in textos)) or 1
+
+
+def textos_de_riesgo(respuestas: list[RespuestaExperto]) -> dict[str, list[str]]:
+    """experto -> riesgos que señaló en la última ronda."""
+    ultima = max((r.ronda for r in respuestas), default=0)
+    por_experto: dict[str, list[str]] = defaultdict(list)
+    for r in respuestas:
+        if r.ronda == ultima:
+            por_experto[r.experto_id] += [t.strip() for t in r.riesgos_detectados if t.strip()]
+    return dict(por_experto)
+
+
 def consolidar_riesgos(respuestas: list[RespuestaExperto], llamar_moderador: Callable[[str], str],
                        n_expertos: int) -> list[Riesgo]:
     """Une los riesgos duplicados de la última ronda y estima probabilidad e impacto.
 
     El Moderador agrupa y estima; si falla o devuelve algo inválido, se usa el
     respaldo determinista. Las `menciones` se recalculan en el código a partir
-    de los textos originales: el LLM no puede inflarlas.
+    de los textos originales (contar_menciones): el LLM no puede inflarlas.
     """
-    ultima = max((r.ronda for r in respuestas), default=0)
-    textos = [t.strip() for r in respuestas if r.ronda == ultima for t in r.riesgos_detectados if t.strip()]
+    por_experto = textos_de_riesgo(respuestas)
+    textos = [t for propios in por_experto.values() for t in propios]
     if not textos:
         return []
     conteo: dict[str, int] = defaultdict(int)
@@ -149,11 +185,8 @@ def consolidar_riesgos(respuestas: list[RespuestaExperto], llamar_moderador: Cal
             raise ValueError("sin riesgos")
     except Exception:
         return _riesgos_respaldo(conteo)
-    # Menciones reales: cuántos textos originales comparten palabras con la descripción del grupo.
-    def menciones(grupo: Riesgo) -> int:
-        palabras = {w for w in _normalizar(grupo.descripcion).split() if len(w) > 3}
-        return sum(1 for t in textos if palabras & {w for w in _normalizar(t).split() if len(w) > 3}) or 1
-    resultado = [g.model_copy(update={"menciones": min(menciones(g), n_expertos)}) for g in grupos]
+    resultado = [g.model_copy(update={"menciones": min(contar_menciones(g.descripcion, por_experto), n_expertos)})
+                 for g in grupos]
     return sorted(resultado, key=lambda r: (-r.probabilidad * r.impacto, -r.menciones))
 
 

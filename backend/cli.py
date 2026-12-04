@@ -16,6 +16,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from backend.delphi import observabilidad as obs, recorte
 from backend.delphi.asesor import asesor_simulado, preparar_ficha
 from backend.delphi.config import RAIZ, ModelPool
@@ -23,6 +25,7 @@ from backend.delphi.conocimiento import BaseConocimiento, EmbedderOpenAI
 from backend.delphi.engine import DelphiEngine, RunCancelado, RunError
 from backend.delphi.experts import NUCLEO
 from backend.delphi.models import ConfigRun, EstadoRun
+from backend.delphi.privacidad import preparar_proyecto, resumen_error, usar_politica
 from backend.delphi.project_loader import cargar_proyecto
 from backend.delphi.report import guardar_resultados
 from backend.delphi.simulado import crear_simulacion, pool_simulado
@@ -47,11 +50,13 @@ def main() -> None:
     # La consola de Windows (cp1252) no admite algunos caracteres que escriben los LLM (p. ej. "‑").
     for flujo in (sys.stdout, sys.stderr):
         flujo.reconfigure(errors="replace")
+    load_dotenv(RAIZ / ".env")
     obs.configurar_logging(os.getenv("DELPHI_LOG_FORMATO", "texto").strip().lower())
 
     runs = RAIZ / "outputs" / "runs"
     seed = args.seed if args.seed is not None else (len(list(runs.iterdir())) if runs.exists() else 0)
-    config = ConfigRun(proyecto=cargar_proyecto(args.proyecto), expertos=args.expertos,
+    proyecto, politica, evidencia = preparar_proyecto(cargar_proyecto(args.proyecto))
+    config = ConfigRun(proyecto=proyecto, expertos=args.expertos,
                        asignacion_modelos=args.asignacion, seed=seed,
                        min_rondas=args.min_rondas, max_rondas=args.max_rondas)
     pool = pool_simulado() if args.mock else ModelPool.desde_env()
@@ -99,8 +104,8 @@ def main() -> None:
             "recortar_ronda_k": recorte.activo()}
     telemetria = obs.Telemetria(destino / obs.ARCHIVO, run_id, args.escenario, obs.proveedores_de(pool), meta)
     try:
-        with telemetria.activa():
-            informe = motor.run(run_id, config, al_evento, lambda: False)
+        with usar_politica(politica), telemetria.activa():
+            informe = motor.run(run_id, config, al_evento, lambda: False, evidencia_privacidad=evidencia)
     except (RunCancelado, RunError) as error:
         print(f"Run terminado sin informe: {error}")
         raise SystemExit(1)
@@ -113,7 +118,7 @@ def main() -> None:
     try:
         base.recordar(informe, run_id)          # memoria institucional para los próximos análisis
     except Exception as error:
-        print(f"AVISO: no se pudo guardar el análisis en la memoria: {error}")
+        print(f"AVISO: no se pudo guardar el análisis en la memoria: {resumen_error(error)}")
     print(f"\nListo. Resultados en {destino}")
     if informe.viabilidad:
         print(f"  VEREDICTO: {informe.viabilidad.veredicto}")

@@ -12,6 +12,7 @@ from typing import TypeVar
 from pydantic import BaseModel, ValidationError
 
 from backend.delphi import observabilidad as obs
+from backend.delphi.privacidad import resumen_error, sanear_datos
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -48,7 +49,7 @@ def extraer_json(texto: str) -> str:
 
 
 def validar(texto: str, modelo: type[T]) -> T:
-    return modelo.model_validate(json.loads(extraer_json(texto)))
+    return modelo.model_validate(sanear_datos(json.loads(extraer_json(texto))))
 
 
 def llamar_y_validar(llamar: Callable[[str], str], prompt: str, modelo: type[T]) -> T:
@@ -60,14 +61,15 @@ def llamar_y_validar(llamar: Callable[[str], str], prompt: str, modelo: type[T])
     try:
         resultado = validar(texto, modelo)
     except (ValueError, ValidationError) as error:
-        obs.registrar_validacion(False, motivo=str(error))
+        detalle = resumen_error(error)
+        obs.registrar_validacion(False, motivo=detalle)
         with obs.intento(obs.intento_actual() + 1):
-            texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
+            texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida ({detalle}).\n"
                            "Corrígela y responde SOLO el JSON.")
             try:
                 resultado = validar(texto, modelo)
             except (ValueError, ValidationError) as otro:
-                obs.registrar_validacion(False, motivo=str(otro))
+                obs.registrar_validacion(False, motivo=resumen_error(otro))
                 raise
             obs.registrar_validacion(True)
             return resultado

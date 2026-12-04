@@ -12,7 +12,7 @@ import socket
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 class ApiError(RuntimeError):
@@ -33,8 +33,14 @@ def _jsonable(valor: Any):
     return valor
 
 
+class _SinRedirecciones(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 class ApiClient:
-    def __init__(self, use_mocks: bool | None = None, base_url: str | None = None, *, timeout: float = 15.0):
+    def __init__(self, use_mocks: bool | None = None, base_url: str | None = None, *,
+                 timeout: float = 15.0, api_key: str | None = None):
         if use_mocks is None:
             valor = os.getenv("USE_MOCKS", "true").strip().lower()
             if valor not in {"1", "true", "yes", "si", "sí", "0", "false", "no"}:
@@ -49,6 +55,8 @@ class ApiClient:
         if timeout <= 0:
             raise ApiError("El tiempo de espera de la API debe ser mayor que cero.")
         self.timeout = timeout
+        self._api_key = api_key if api_key is not None else os.getenv("DELPHI_API_KEY", "").strip()
+        self._opener = build_opener(_SinRedirecciones()) if self._api_key else None
         self._mock = None
         if use_mocks:
             from frontend.mocks.service import MockService
@@ -59,8 +67,12 @@ class ApiClient:
         request = Request(self.base_url + ruta, data=datos, method=metodo,
                           headers={"Accept": "application/json" if formato == "json" else "text/markdown" if formato == "md" else "application/zip",
                                    **({"Content-Type": "application/json; charset=utf-8"} if datos is not None else {})})
+        abrir = urlopen
+        if self._opener is not None:
+            request.add_unredirected_header("X-API-Key", self._api_key)
+            abrir = self._opener.open
         try:
-            with urlopen(request, timeout=self.timeout) as respuesta:
+            with abrir(request, timeout=self.timeout) as respuesta:
                 contenido = respuesta.read()
                 content_type = respuesta.headers.get("Content-Type", "")
         except HTTPError as error:
@@ -122,9 +134,12 @@ class ApiClient:
             raise ApiError("El archivo de proyecto está vacío.")
         return self._mock.parsear_proyecto(texto) if self.use_mocks else self._request("POST", "/proyectos/parsear", texto)
 
-    def crear_run(self, config):
+    def crear_run(self, config, escenario=None):
         config = _jsonable(config)
-        return self._mock.crear_run(config) if self.use_mocks else self._request("POST", "/runs", config)
+        if self.use_mocks:
+            return self._mock.crear_run(config)
+        query = f"?{urlencode({'escenario': escenario})}" if escenario else ""
+        return self._request("POST", f"/runs{query}", config)
 
     def listar_runs(self):
         return self._mock.listar_runs() if self.use_mocks else self._request("GET", "/runs")
@@ -144,6 +159,11 @@ class ApiClient:
         ruta = self._ruta_run(run_id)
         return self._mock.cancelar_run(run_id) if self.use_mocks else self._request("POST", ruta + "/cancelar")
 
+    def eliminar_run(self, run_id):
+        if self.use_mocks:
+            raise ApiError("El borrado requiere una conexión a la API.")
+        return self._request("DELETE", self._ruta_run(run_id))
+
     def obtener_informe(self, run_id, formato="json"):
         ruta = self._ruta_run(run_id)
         if formato not in {"json", "md"}:
@@ -153,3 +173,25 @@ class ApiClient:
     def descargar_adrs(self, run_id):
         ruta = self._ruta_run(run_id)
         return self._mock.descargar_adrs(run_id) if self.use_mocks else self._request("GET", ruta + "/adr.zip", formato="bytes")
+
+    def obtener_metricas(self, run_id):
+        ruta = self._ruta_run(run_id)
+        return [] if self.use_mocks else self._request("GET", ruta + "/metricas")
+
+    def resumen_metricas(self, escenarios=None, runs=None):
+        return self._resumen_observabilidad("resumen", escenarios, runs)
+
+    def resumen_calidad(self, escenarios=None, runs=None, incluir_simulados=False):
+        return self._resumen_observabilidad(
+            "calidad", escenarios, runs, incluir_simulados="true" if incluir_simulados else None,
+        )
+
+    def _resumen_observabilidad(self, recurso, escenarios, runs, **opciones):
+        if self.use_mocks or (runs is not None and not runs):
+            return {}
+        filtros = {k: v for k, v in opciones.items() if v is not None}
+        for clave, valores in (("escenario", escenarios), ("runs", runs)):
+            if valores:
+                filtros[clave] = ",".join(valores)
+        query = f"?{urlencode(filtros)}" if filtros else ""
+        return self._request("GET", f"/metricas/{recurso}{query}")

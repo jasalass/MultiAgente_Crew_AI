@@ -27,6 +27,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import shutil
 import time
 from collections.abc import Callable
@@ -172,6 +173,14 @@ def informe_md(resumen: dict[str, Any], ejecuciones: list[dict[str, Any]]) -> st
             base = "—" if kpi.get("linea_base") is None else kpi["linea_base"]
             lineas.append(f"| {kpi['id']} | {kpi['nombre']} | {valor} | {kpi.get('meta', '')} | "
                           f"{EMOJI[kpi['semaforo']]} | {base} |")
+    seguridad = resumen.get("seguridad") or {}
+    if seguridad:
+        lineas += ["", "## KPI de seguridad", "", "| KPI | Indicador | Valor | Meta (S16) | Semáforo | Línea base |",
+                   "|---|---|---:|---|:---:|---:|"]
+        for kpi in seguridad.values():
+            valor = "—" if kpi["valor"] is None else kpi["valor"]
+            base = "—" if kpi.get("linea_base") is None else kpi["linea_base"]
+            lineas.append(f"| {kpi['id']} | {kpi['nombre']} | {valor} | {kpi['meta']} | {EMOJI[kpi['semaforo']]} | {base} |")
     lineas += ["", "## Por modelo", "", "| Modelo | Proveedor | Llamadas | Errores c/100 | p50 (s) | p95 (s) | Tokens | TPM pico |",
                "|---|---|---:|---:|---:|---:|---:|---:|"]
     for m in resumen["por_modelo"]:
@@ -196,6 +205,7 @@ def guardar(resumen: dict[str, Any], ejecuciones: list[dict[str, Any]], salida: 
     filas = [{"grupo": "operacion", "kpi": k, **v} for k, v in resumen["kpi"].items()]
     filas += [{"grupo": "calidad", "kpi": k, **{c: x for c, x in v.items() if c != "por_modelo"}}
               for k, v in ((resumen.get("calidad") or {}).get("kpi") or {}).items()]
+    filas += [{"grupo": "seguridad", "kpi": k, **v} for k, v in (resumen.get("seguridad") or {}).items()]
     _csv(salida / "kpi.csv", filas)
     _csv(salida / "modelos.csv", resumen["por_modelo"] or [{"modelo": None}])
     _csv(salida / "escenarios.csv", resumen["por_escenario"] or [{"escenario": None}])
@@ -227,7 +237,9 @@ def main(argv: list[str] | None = None) -> int:
     matriz = cargar_matriz(args.matriz)
     entradas = seleccionar(matriz, args.solo)
     salida = args.salida or RAIZ / "outputs" / "observabilidad" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    with httpx.Client(base_url=args.api_url, timeout=60) as cliente:
+    clave = os.getenv("DELPHI_API_KEY", "").strip()
+    headers = {"X-API-Key": clave} if clave else {}
+    with httpx.Client(base_url=args.api_url, timeout=60, headers=headers) as cliente:
         print(f"Corriendo {len(entradas)} escenario(s) contra {args.api_url}…", flush=True)
         ejecuciones = correr(cliente, entradas, matriz.get("config_base", {}),
                              timeout=args.timeout, intervalo=args.intervalo)
@@ -236,7 +248,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nResultados en {salida}")
     if resumen.get("simulado"):
         print("AVISO: hay runs SIMULADOS; no sirven para sacar conclusiones sobre los modelos.")
-    for kpi in [*resumen["kpi"].values(), *((resumen.get("calidad") or {}).get("kpi") or {}).values()]:
+    for kpi in [*resumen["kpi"].values(), *((resumen.get("calidad") or {}).get("kpi") or {}).values(),
+                *(resumen.get("seguridad") or {}).values()]:
         print(f"  {kpi['id']:7} {EMOJI[kpi['semaforo']]} {kpi['nombre']}: {kpi['valor']}")
     if args.guardar_linea_base:
         print(f"Línea base guardada en {guardar_linea_base(salida, forzar=args.forzar)}")

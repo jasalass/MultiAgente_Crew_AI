@@ -1,8 +1,10 @@
 """Estado compartido y presentación de informes, sin ejecutar el motor."""
 import json
 from datetime import datetime
+from pathlib import Path
 from zoneinfo import ZoneInfo
 import streamlit as st
+from dotenv import load_dotenv
 from frontend.api_client import ApiClient
 from frontend.charts import convergencia, matriz_riesgos, radar
 
@@ -75,6 +77,7 @@ def riesgos_claros(informe):
 
 def cliente():
     if "api_client" not in st.session_state:
+        load_dotenv(Path(__file__).resolve().parents[1] / ".env")
         st.session_state.api_client = ApiClient()
     return st.session_state.api_client
 

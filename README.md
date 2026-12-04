@@ -19,6 +19,8 @@ Se construye **directamente la versión final**, sin versiones intermedias.
 
 **Equipo:** Pamela · Jenaro · Juan
 
+**EP3.** Abre **Observabilidad** en Streamlit para revisar las métricas de la API. La [guía de telemetría](docs/observabilidad/telemetria.md) explica cómo reproducir la demo. La [ficha de seguridad y uso responsable](docs/observabilidad/uso_responsable.md) reúne la configuración de acceso, redacción y retención.
+
 ---
 
 ## 0. Cómo funciona, explicado sin tecnicismos

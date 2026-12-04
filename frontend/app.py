@@ -5,8 +5,6 @@ import sys
 
 # Streamlit puede añadir únicamente frontend/ a sys.path al lanzar por ruta.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from dotenv import load_dotenv
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 import streamlit as st
 from frontend.api_client import ApiError
@@ -32,6 +30,7 @@ paginas = [
     st.Page("pages/2_En_vivo.py", title="Ejecución en vivo", icon="⏳"),
     st.Page("pages/3_Decisiones.py", title="Decisiones y resultados", icon="📊"),
     st.Page("pages/4_Historial.py", title="Historial / Comparar", icon="📚"),
+    st.Page("pages/5_Observabilidad.py", title="Observabilidad", icon="📈"),
 ]
 try:
     st.navigation(paginas).run()

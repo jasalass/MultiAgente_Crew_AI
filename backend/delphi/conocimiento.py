@@ -15,10 +15,13 @@ pobre, pero el análisis no se cae.
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import re
 import time
+import tempfile
+import threading
 import unicodedata
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -32,6 +35,18 @@ DIR_MEMORIA = RAIZ / "outputs" / "memoria"
 GOOGLE_OPENAI = "https://generativelanguage.googleapis.com/v1beta/openai/"
 
 Embedder = Callable[[list[str]], np.ndarray]
+_LOCKS_MEMORIA: dict[Path, Any] = {}
+_LOCKS_GUARD = threading.Lock()
+
+
+def _huella_documentos(documentos: list[dict]) -> str:
+    return hashlib.sha256(json.dumps(documentos, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+
+def _proteger_memoria(valor: Any) -> Any:
+    """Aplica la política también a memoria antigua, sin reescribirla al leer."""
+    from backend.delphi.privacidad import sanear_datos
+    return sanear_datos(valor)       # política del run; sin contexto, usa la del entorno
 
 
 class EmbedderOpenAI:
@@ -111,14 +126,53 @@ class IndiceVectorial:
         """`base` sin extensión: lee base.json y, si existe, base.npz."""
         documentos = json.loads(base.with_suffix(".json").read_text(encoding="utf-8"))
         npz = base.with_suffix(".npz")
-        return cls(documentos, np.load(npz)["vectores"] if npz.exists() else None)
+        vectores = None
+        if npz.exists():
+            try:
+                with np.load(npz, allow_pickle=False) as datos:
+                    candidatos = datos["vectores"]
+                    huella = str(datos["documentos_sha256"].item()) if "documentos_sha256" in datos else None
+                    if len(candidatos) == len(documentos) and (huella is None or huella == _huella_documentos(documentos)):
+                        vectores = candidatos
+            except (OSError, ValueError, KeyError):
+                pass                        # JSON autoritativo; un vector parcial no mezcla documentos
+        return cls(documentos, vectores)
 
     def guardar(self, base: Path) -> None:
+        """Publica JSON al final; una escritura parcial de vectores se detecta al cargar.
+
+        Los temporales se retiran aun si falla la persistencia. La huella evita
+        asociar vectores de una generación distinta a los documentos actuales.
+        """
         base.parent.mkdir(parents=True, exist_ok=True)
-        base.with_suffix(".json").write_text(json.dumps(self.documentos, ensure_ascii=False, indent=1),
-                                             encoding="utf-8")
-        if self.vectores is not None:
-            np.savez_compressed(base.with_suffix(".npz"), vectores=self.vectores.astype(np.float32))
+        temporales = []
+        try:
+            with tempfile.NamedTemporaryFile(dir=base.parent, suffix=".json.tmp", delete=False) as archivo:
+                json_temporal = Path(archivo.name)
+                temporales.append(json_temporal)
+                archivo.write(json.dumps(self.documentos, ensure_ascii=False, indent=1).encode("utf-8"))
+            if self.vectores is not None:
+                with tempfile.NamedTemporaryFile(dir=base.parent, suffix=".npz.tmp", delete=False) as archivo:
+                    npz_temporal = Path(archivo.name)
+                    temporales.append(npz_temporal)
+                    np.savez_compressed(archivo, vectores=self.vectores.astype(np.float32),
+                                        documentos_sha256=_huella_documentos(self.documentos))
+                npz_temporal.replace(base.with_suffix(".npz"))
+            else:
+                base.with_suffix(".npz").unlink(missing_ok=True)
+            json_temporal.replace(base.with_suffix(".json"))
+        finally:
+            for ruta in temporales:
+                ruta.unlink(missing_ok=True)
+
+    def eliminar(self, clave: str, valor: Any) -> int:
+        """Retira documentos y sus filas de vector, sin regenerar embeddings."""
+        indices = [i for i, documento in enumerate(self.documentos) if documento.get(clave) == valor]
+        if indices:
+            self.documentos = [d for i, d in enumerate(self.documentos) if i not in indices]
+            if self.vectores is not None:
+                self.vectores = np.delete(self.vectores, indices, axis=0)
+        return len(indices)
 
     def agregar(self, documento: dict, embedder: Embedder | None, clave: str | None = None) -> None:
         """Agrega (o reemplaza, si coincide `clave`) un documento; sin embedder queda solo para palabras."""
@@ -214,6 +268,19 @@ class BaseConocimiento:
         self._base_memoria = dir_memoria / "analisis"
         self._ley: IndiceVectorial | None = None
         self._memoria: IndiceVectorial | None = None
+        self._version_memoria = None
+        with _LOCKS_GUARD:
+            self._lock = _LOCKS_MEMORIA.setdefault(self._base_memoria.resolve(), threading.RLock())
+
+    def _version_indice(self):
+        version = []
+        for extension in (".json", ".npz"):
+            try:
+                archivo = self._base_memoria.with_suffix(extension).stat()
+                version.append((archivo.st_mtime_ns, archivo.st_size))
+            except FileNotFoundError:
+                version.append(None)
+        return tuple(version)
 
     @property
     def ley(self) -> IndiceVectorial:
@@ -227,20 +294,62 @@ class BaseConocimiento:
 
     @property
     def memoria(self) -> IndiceVectorial:
-        if self._memoria is None:
-            existe = self._base_memoria.with_suffix(".json").exists()
-            self._memoria = IndiceVectorial.cargar(self._base_memoria) if existe else IndiceVectorial()
-        return self._memoria
+        with self._lock:
+            version = self._version_indice()
+            if self._memoria is None or self._version_memoria != version:
+                existe = self._base_memoria.with_suffix(".json").exists()
+                self._memoria = IndiceVectorial.cargar(self._base_memoria) if existe else IndiceVectorial()
+                self._version_memoria = version
+            documentos = _proteger_memoria(self._memoria.documentos)
+            if documentos != self._memoria.documentos:
+                # Los vectores anteriores pueden codificar la PII que acabamos de quitar.
+                self._memoria = IndiceVectorial(documentos)
+            return self._memoria
 
     def consultar_ley(self, pregunta: str, articulo: str | None = None, top_k: int = 4):
         filtro = (lambda d: d.get("articulo") == str(articulo).strip()) if articulo else None
-        return self.ley.buscar(pregunta, self.embedder, top_k, filtro)
+        return self.ley.buscar(_proteger_memoria(pregunta), self.embedder, top_k, filtro)
 
     def buscar_analisis(self, descripcion: str, top_k: int = 3, excluir_run: str | None = None):
         filtro = (lambda d: d.get("run_id") != excluir_run) if excluir_run else None
-        return self.memoria.buscar(descripcion, self.embedder, top_k, filtro)
+        with self._lock:
+            memoria = self.memoria
+            copia = IndiceVectorial(list(memoria.documentos), memoria.vectores.copy() if memoria.vectores is not None else None)
+        return copia.buscar(_proteger_memoria(descripcion), self.embedder, top_k, filtro)
 
     def recordar(self, informe: Any, run_id: str) -> None:
         """Guarda el análisis terminado en la memoria de largo plazo (reemplaza si ya estaba)."""
-        self.memoria.agregar(documento_de_informe(informe, run_id), self.embedder, clave="run_id")
-        self.memoria.guardar(self._base_memoria)
+        documento = _proteger_memoria(documento_de_informe(informe, run_id))
+        with self._lock:
+            memoria = self.memoria
+            copia = IndiceVectorial(list(memoria.documentos), memoria.vectores.copy() if memoria.vectores is not None else None)
+            copia.agregar(documento, self.embedder, clave="run_id")
+            try:
+                copia.guardar(self._base_memoria)
+            except Exception:
+                self._memoria = None
+                raise
+            self._memoria = copia
+            self._version_memoria = self._version_indice()
+
+    def olvidar(self, run_id: str) -> bool:
+        """Suprime un análisis del índice y del disco, sin llamar al embedder.
+
+        Un error se propaga al solicitante; se descarta la caché para permitir un
+        reintento desde el JSON autoritativo. No se reintroduce contenido antiguo
+        sin sanear cuando se reescriben los documentos que permanecen.
+        """
+        with self._lock:
+            if self._memoria is None and not self._base_memoria.with_suffix(".json").exists():
+                return False
+            memoria = self.memoria
+            copia = IndiceVectorial(list(memoria.documentos), memoria.vectores.copy() if memoria.vectores is not None else None)
+            cantidad = copia.eliminar("run_id", run_id)
+            try:
+                copia.guardar(self._base_memoria)
+            except Exception:
+                self._memoria = None
+                raise
+            self._memoria = copia
+            self._version_memoria = self._version_indice()
+            return bool(cantidad)

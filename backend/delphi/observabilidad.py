@@ -28,6 +28,8 @@ import hashlib
 import itertools
 import json
 import logging
+import os
+import re
 import threading
 import time
 from collections.abc import Iterator, Mapping
@@ -35,6 +37,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+from backend.delphi.privacidad import redactar_texto, resumen_error, sanear_datos
 
 log = logging.getLogger("delphi")
 
@@ -146,6 +150,7 @@ class Telemetria:
                     "intento": None, "resultado": "ok", "espera_backoff_ms": 0, "cambio_modelo": None,
                     "cpu_pct": cpu, "rss_mb": rss}
         registro.update(campos)
+        registro = _minimizar_registro(registro)
         linea = json.dumps(registro, ensure_ascii=False, default=str)
         with self._lock:
             self.ruta.parent.mkdir(parents=True, exist_ok=True)
@@ -311,7 +316,7 @@ def registrar_validacion(valido: bool, nombre: str | None = None, motivo: str = 
     tel = _telemetria.get()
     if tel is not None:
         tel.escribir("validacion", nombre or _agente.get() or "llm", intento=_intento.get(),
-                     resultado="ok" if valido else "json_invalido", motivo=motivo[:200] or None)
+                     resultado="ok" if valido else "json_invalido", motivo=resumen_error(motivo) if motivo else None)
 
 
 def registrar_espera(segundos: float, motivo: str) -> None:
@@ -459,30 +464,98 @@ def proveedores_de(pool: Any) -> dict[str, str]:
 
 # ----- logs estructurados ------------------------------------------------------------------
 
+# La redacción de PII es una capa distinta de la minimización: una respuesta
+# puede ser confidencial sin contener un correo o un RUT reconocible. Por eso
+# la telemetría exporta únicamente este contrato de metadatos operacionales.
+_CAMPOS_METRICA = {
+    "run_id", "span_id", "padre", "tipo", "nombre", "ronda", "escenario", "modelo", "proveedor",
+    "inicio", "latencia_ms", "tokens_entrada", "tokens_salida", "tokens_estimados", "intento", "resultado",
+    "espera_backoff_ms", "cambio_modelo", "cpu_pct", "rss_mb", "chars_entrada", "chars_salida", "sha256_entrada",
+    "meta", "motivo", "agente", "datos_redactados", "alertas", "fugas_detectadas",
+}
+_CAMPOS_META = {"simulado", "paralelo", "pausa_s", "expertos", "asignacion", "min_rondas", "max_rondas",
+                "umbral_iqr", "umbral_consenso_global", "modelos", "origen", "recortar_ronda_k", "seed"}
+_MOTIVOS_CAMBIO = {"límite de tasa persistente", "respuesta inválida", "modelo no disponible"}
+_RESULTADOS = {"ok", "error", "incompleto", "cancelado", "http_413", "http_429", "http_404", "http_5xx", "timeout", "json_invalido"}
+
+
+def _minimizar_registro(registro: Mapping[str, Any]) -> dict[str, Any]:
+    datos = {k: v for k, v in registro.items() if k in _CAMPOS_METRICA}
+    if isinstance(datos.get("meta"), Mapping):
+        datos["meta"] = {k: v for k, v in datos["meta"].items() if k in _CAMPOS_META}
+    if datos.get("motivo"):
+        datos["motivo"] = resumen_error(datos["motivo"])
+    if isinstance(datos.get("cambio_modelo"), Mapping):
+        cambio = datos["cambio_modelo"]
+        motivo = cambio.get("motivo")
+        datos["cambio_modelo"] = {"de": cambio.get("de"), "a": cambio.get("a"),
+                                  "motivo": motivo if motivo in _MOTIVOS_CAMBIO else resumen_error(motivo)}
+    if datos.get("resultado") not in _RESULTADOS:
+        datos["resultado"] = "error"
+    if "alertas" in datos:
+        alertas = datos["alertas"]
+        datos["alertas"] = [a for a in alertas if isinstance(a, str) and re.fullmatch(r"[a-z_]{1,80}", a)] if isinstance(alertas, list) else []
+    return sanear_datos(datos)
+
+
+def _mensaje_log(record: logging.LogRecord) -> str:
+    if record.levelno <= logging.DEBUG:
+        return "Diagnóstico de depuración: contenido omitido."
+    # No se serializan excepciones pasadas como argumentos de un mensaje.
+    argumentos = record.args
+    if isinstance(argumentos, tuple):
+        argumentos = tuple(resumen_error(v) if isinstance(v, BaseException) else v for v in argumentos)
+    elif isinstance(argumentos, Mapping):
+        argumentos = {k: resumen_error(v) if isinstance(v, BaseException) else v for k, v in argumentos.items()}
+    try:
+        mensaje = str(record.msg) % argumentos if argumentos else str(record.msg)
+    except (TypeError, ValueError):
+        mensaje = "Registro de operación: detalle omitido."
+    # Última barrera para los productores anteriores que todavía incluyan un
+    # fragmento de respuesta o el detalle input_value de Pydantic.
+    if re.search(r"(?i)\b(?:input_value|traceback|prompt|payload|headers|cabeceras)\b|\|\s*(?:inicio|fin):", mensaje):
+        return "Registro de operación: contenido omitido."
+    return redactar_texto(mensaje).replace("\r", " ").replace("\n", " ")[:1000]
+
+
+def _datos_log(record: logging.LogRecord) -> dict[str, Any]:
+    tel = _telemetria.get()
+    datos = {"ts": _iso(datetime.fromtimestamp(record.created, timezone.utc)), "nivel": record.levelname,
+             "logger": record.name, "mensaje": _mensaje_log(record),
+             "run_id": tel.run_id if tel else None, "span_id": _span_actual.get(), "agente": _agente.get()}
+    if record.exc_info:
+        datos["excepcion"] = resumen_error(record.exc_info[1])
+    elif record.exc_text or record.stack_info:
+        datos["excepcion"] = "error: detalle de excepción omitido"
+    return sanear_datos(datos)
+
 class FormatoJSON(logging.Formatter):
     """Una línea JSON por log, con el run y el span activos para cruzarla con metricas.jsonl."""
 
     def format(self, record: logging.LogRecord) -> str:
-        tel = _telemetria.get()
-        datos = {"ts": _iso(datetime.fromtimestamp(record.created, timezone.utc)), "nivel": record.levelname,
-                 "logger": record.name, "mensaje": record.getMessage(),
-                 "run_id": tel.run_id if tel else None, "span_id": _span_actual.get(), "agente": _agente.get()}
-        if record.exc_info:
-            datos["excepcion"] = self.formatException(record.exc_info)
-        return json.dumps(datos, ensure_ascii=False)
+        return json.dumps(_datos_log(record), ensure_ascii=False)
+
+
+class FormatoTexto(logging.Formatter):
+    """Los mismos metadatos mínimos que JSON, sin traceback ni cuerpos."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        datos = _datos_log(record)
+        texto = f"{datos['ts']} {datos['logger']} {datos['nivel']} {datos['mensaje']}"
+        return texto + (f" | {datos['excepcion']}" if datos.get("excepcion") else "")
 
 
 def configurar_logging(formato: str = "json", nivel: int = logging.INFO) -> logging.Logger:
     """Logger "delphi" con salida JSON (por defecto) o texto. Idempotente."""
     registro = logging.getLogger("delphi")
-    registro.setLevel(nivel)
+    debug = os.getenv("DELPHI_LOG_DEBUG", "false").strip().lower() in {"1", "true", "yes", "si", "sí"}
+    registro.setLevel(logging.DEBUG if debug else nivel)
     manejador = next((h for h in registro.handlers if getattr(h, "_delphi", False)), None)
     if manejador is None:
         manejador = logging.StreamHandler()
         manejador._delphi = True                        # type: ignore[attr-defined]
         registro.addHandler(manejador)
-    manejador.setFormatter(FormatoJSON() if formato == "json" else
-                           logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s", "%H:%M:%S"))
+    manejador.setFormatter(FormatoJSON() if formato == "json" else FormatoTexto())
     registro.propagate = False                          # sin esto, uvicorn lo repite
     return registro
 
@@ -495,7 +568,9 @@ def leer(ruta: Path) -> list[dict[str, Any]]:
     for linea in ruta.read_text(encoding="utf-8").splitlines():
         if linea.strip():
             try:
-                registros.append(json.loads(linea))
+                registro = json.loads(linea)
             except json.JSONDecodeError:
                 continue
+            if isinstance(registro, dict):
+                registros.append(_minimizar_registro(registro))
     return registros

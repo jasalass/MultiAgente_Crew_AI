@@ -201,7 +201,7 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
 
 **Rama:** `feat/obs-dashboard-seguridad`
 
-- [ ] **Dashboard** `frontend/pages/5_Observabilidad.py` en Streamlit + Plotly, que ya dominamos. La rúbrica acepta Streamlit.
+- [x] **Dashboard** `frontend/pages/5_Observabilidad.py` en Streamlit + Plotly, conectado a los endpoints de métricas. La [guía de telemetría](observabilidad/telemetria.md#abrir-el-dashboard-de-observabilidad) explica cómo probarlo.
   - **Filtros:** escenario, run, modelo, proveedor y rango de fechas.
   - **Fila de KPI con semáforo:** los seis KPI marcados con ★ en §1.1 (P1, C1, E1, L1, R1 y S1), con la meta y los umbrales de esa tabla, mostrando el valor de la línea base junto al actual.
   - **Latencia:** boxplot por modelo y barras apiladas por fase.
@@ -212,15 +212,15 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
   - **Antes y después:** comparación de la línea base con la versión corregida para cada corrección de Pamela.
   - **Explorador de eventos:** tabla filtrable de `eventos.jsonl` con su payload, sin PII.
   - Desarrollo contra mocks (`frontend/mocks/metricas_ejemplo.jsonl`) y luego contra los endpoints de Juan.
-- [ ] **Capturas** del dashboard en `docs/img/obs-*.png` para el informe y el README.
-- [ ] **Seguridad y privacidad (IE8)**, implementadas en código y no solo descritas:
+- [x] **Capturas simuladas** para el informe: [dashboard](img/obs-dashboard.jpg), [traza](img/obs-traza.jpg) y [privacidad](img/obs-privacidad.jpg). Las capturas finales dependen de la corrida S16.
+- [x] **Seguridad y privacidad (IE8)** implementadas; configuración y verificación en la [ficha de uso responsable](observabilidad/uso_responsable.md).
   - `backend/delphi/privacidad.py`: detecta y **redacta PII** (RUT chileno, correo, teléfono, nombres en campos de contacto) en el proyecto **antes** de enviarlo a un LLM externo y **antes** de escribir logs. Métrica: PII detectada y redactada por run.
   - **Minimización en logs:** los prompts y las respuestas no se guardan completos (hash + longitud); hay un modo `DELPHI_LOG_DEBUG=true` solo para desarrollo local. Test que verifique que ninguna key del `.env` aparece en los logs.
   - **Defensa ante *prompt injection*:** delimitar el input del usuario y detectar instrucciones sospechosas ("ignora las instrucciones…") en el proyecto, con un escenario de prueba (§5).
   - **Retención y supresión (Ley 21.719):** plazo de conservación configurable para `outputs/runs/`, y `DELETE /runs/{id}` que también borra el análisis de la memoria institucional (derecho de supresión). Lo implementa Jenaro y lo revisa Juan.
   - **Control de acceso mínimo en la API:** header `X-API-Key` opcional, activado en "producción".
   - **Ficha de uso responsable** (`docs/observabilidad/uso_responsable.md`): alcance y límites del sistema (las decisiones son recomendaciones y requieren revisión humana), sesgo por modelo (`bias.py`), verificación de citas y mapeo a la Ley 21.719, OWASP Top 10 for LLM Applications y NIST AI RMF.
-- [ ] Tests de `privacidad.py`, del escenario de inyección y de que no se filtran keys.
+- [x] Pruebas de redacción, alerta sobre la variante ERP, minimización de logs, autenticación y supresión. La comparación S2 con modelos reales requiere la corrida final.
 
 ### 👥 Conjuntas
 

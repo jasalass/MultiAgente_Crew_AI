@@ -14,14 +14,19 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import re
+import shutil
 import threading
 import uuid
 import zipfile
-from datetime import datetime, timezone
+from collections.abc import Callable
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from backend.delphi import observabilidad
 from backend.delphi.models import ConfigRun, EstadoRun, EventoDelphi, InformeDelphi
+from backend.delphi.privacidad import sanear_datos
 from backend.delphi.report import guardar_resultados
 
 ACTIVOS = {"en_cola", "ejecutando"}
@@ -35,18 +40,28 @@ class RunStore:
     def __init__(self, raiz: Path):
         self._raiz = Path(raiz)
         self._raiz.mkdir(parents=True, exist_ok=True)
+        self._raiz = self._raiz.resolve()
         self._lock = threading.RLock()
         self._estados: dict[str, EstadoRun] = {}
         self._eventos: dict[str, list[EventoDelphi]] = {}
         self._cargar()
 
     def _dir(self, run_id: str) -> Path:
-        return self._raiz / run_id
+        if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,127}", run_id):
+            raise ValueError("Identificador de análisis inválido.")
+        ruta = self._raiz / run_id
+        if ruta.is_symlink() or (hasattr(ruta, "is_junction") and ruta.is_junction()):
+            raise ValueError("La carpeta del análisis no puede ser un enlace.")
+        if ruta.resolve().parent != self._raiz:
+            raise ValueError("La carpeta del análisis debe ser hija directa del almacén.")
+        return ruta
 
     def _cargar(self) -> None:
         for archivo in sorted(self._raiz.glob("*/estado.json")):
             try:
                 estado = EstadoRun.model_validate_json(archivo.read_text(encoding="utf-8"))
+                if archivo.parent.name != estado.run_id or self._dir(estado.run_id) != archivo.parent:
+                    continue
             except ValueError:
                 continue                                  # carpeta ajena o corrupta: se ignora
             ruta = archivo.parent / "eventos.jsonl"
@@ -59,9 +74,11 @@ class RunStore:
                 self.actualizar(estado.run_id, estado="error", finalizado=_ahora())
 
     def _guardar_estado(self, estado: EstadoRun) -> None:
+        estado = EstadoRun.model_validate(sanear_datos(estado))
         directorio = self._dir(estado.run_id)
         directorio.mkdir(parents=True, exist_ok=True)
         (directorio / "estado.json").write_text(estado.model_dump_json(indent=2), encoding="utf-8")
+        self._estados[estado.run_id] = estado
 
     # ----- runs -----
     def crear(self, config: ConfigRun, escenario: str | None = None) -> EstadoRun:
@@ -73,39 +90,87 @@ class RunStore:
             if escenario:
                 (self._dir(run_id) / "etiquetas.json").write_text(
                     json.dumps({"escenario": escenario}, ensure_ascii=False), encoding="utf-8")
-            return estado
+            return self._estados[run_id]
 
     def escenario(self, run_id: str) -> str | None:
         """Escenario de prueba con el que se lanzó el run (None si se lanzó a mano)."""
-        ruta = self._dir(run_id) / "etiquetas.json"
-        if not ruta.exists():
-            return None
-        try:
-            return json.loads(ruta.read_text(encoding="utf-8")).get("escenario")
-        except ValueError:
-            return None
+        with self._lock:
+            self.obtener(run_id)
+            ruta = self._dir(run_id) / "etiquetas.json"
+            if not ruta.exists():
+                return None
+            try:
+                return sanear_datos(json.loads(ruta.read_text(encoding="utf-8")).get("escenario"))
+            except ValueError:
+                return None
 
     def obtener(self, run_id: str) -> EstadoRun:
         with self._lock:
             if run_id not in self._estados:
                 raise KeyError(run_id)
-            return self._estados[run_id]
+            return EstadoRun.model_validate(sanear_datos(self._estados[run_id]))
 
     def listar(self) -> list[EstadoRun]:
         """Historial, del más reciente al más antiguo."""
         with self._lock:
-            return sorted(self._estados.values(), key=lambda e: e.creado, reverse=True)
+            return [self.obtener(e.run_id) for e in sorted(self._estados.values(), key=lambda e: e.creado, reverse=True)]
 
     def actualizar(self, run_id: str, **campos) -> EstadoRun:
         with self._lock:
             estado = self.obtener(run_id).model_copy(update=campos)
             self._estados[run_id] = estado
             self._guardar_estado(estado)
-            return estado
+            return self._estados[run_id]
+
+    def eliminar(self, run_id: str, olvidar: Callable[[str], object] | None = None) -> None:
+        """Suprime un run terminal y su memoria, con errores recuperables por reintento.
+
+        ``KeyError`` indica que no existe; ``ValueError`` rechaza un run activo o
+        una ruta insegura. El servicio debe coordinar la cola y sus transiciones.
+        Si falla ``olvidar`` o la eliminación en disco, se conserva el estado en
+        el almacén y se propaga el error: nunca se anuncia éxito parcial. El
+        callback debe ser idempotente y no efectuar llamadas de embeddings.
+        """
+        with self._lock:
+            estado = self.obtener(run_id)
+            if estado.estado in ACTIVOS:
+                raise ValueError("No se puede eliminar un análisis activo; cancélalo primero.")
+            ruta = self._dir(run_id)       # validar antes de borrar incluso la memoria
+            if olvidar is not None:
+                olvidar(run_id)
+            if ruta.exists():
+                shutil.rmtree(ruta)
+            del self._estados[run_id]
+            self._eventos.pop(run_id, None)
+
+    def purgar_expirados(self, dias: float, ahora: datetime | None = None,
+                        olvidar: Callable[[str], object] | None = None) -> list[str]:
+        """Suprime terminales vencidos; no reescribe los runs retenidos ni toca activos.
+
+        El plazo empieza al finalizar; para estados antiguos sin fecha de cierre
+        se utiliza ``creado``. Una fecha sin zona se interpreta como UTC.
+        """
+        if isinstance(dias, bool) or not isinstance(dias, (int, float)) or not math.isfinite(dias) or dias <= 0:
+            raise ValueError("El plazo de retención debe ser un número positivo de días.")
+        actual = ahora or _ahora()
+        if actual.tzinfo is None:
+            actual = actual.replace(tzinfo=timezone.utc)
+        limite = actual - timedelta(days=dias)
+        eliminados = []
+        with self._lock:
+            for run_id, estado in list(self._estados.items()):
+                fecha = estado.finalizado or estado.creado
+                if fecha.tzinfo is None:
+                    fecha = fecha.replace(tzinfo=timezone.utc)
+                if estado.estado not in ACTIVOS and fecha <= limite:
+                    self.eliminar(run_id, olvidar)
+                    eliminados.append(run_id)
+        return eliminados
 
     # ----- eventos -----
     def agregar_evento(self, evento: EventoDelphi) -> None:
         with self._lock:
+            evento = EventoDelphi.model_validate(sanear_datos(evento))
             self._eventos[evento.run_id].append(evento)
             with open(self._dir(evento.run_id) / "eventos.jsonl", "a", encoding="utf-8") as archivo:
                 archivo.write(evento.model_dump_json() + "\n")
@@ -123,31 +188,42 @@ class RunStore:
         """Eventos con seq > desde (cursor exclusivo)."""
         with self._lock:
             self.obtener(run_id)
-            return [e for e in self._eventos[run_id] if e.seq > desde]
+            return [EventoDelphi.model_validate(sanear_datos(e)) for e in self._eventos[run_id] if e.seq > desde]
 
     # ----- telemetría -----
     def ruta_metricas(self, run_id: str) -> Path:
-        return self._dir(run_id) / observabilidad.ARCHIVO
+        with self._lock:
+            self.obtener(run_id)
+            return self._dir(run_id) / observabilidad.ARCHIVO
 
     def metricas(self, run_id: str) -> list[dict]:
         """Registros de metricas.jsonl del run (vacío si se ejecutó antes de la telemetría)."""
         with self._lock:
             self.obtener(run_id)
-        return observabilidad.leer(self.ruta_metricas(run_id))
+            return observabilidad.leer(self.ruta_metricas(run_id))
 
     # ----- resultados -----
     def guardar_informe(self, run_id: str, informe: InformeDelphi) -> None:
-        guardar_resultados(self._dir(run_id), informe)
+        with self._lock:
+            self.obtener(run_id)
+            guardar_resultados(self._dir(run_id), InformeDelphi.model_validate(sanear_datos(informe)))
 
     def informe(self, run_id: str) -> InformeDelphi:
-        return InformeDelphi.model_validate_json((self._dir(run_id) / "informe.json").read_text(encoding="utf-8"))
+        with self._lock:
+            self.obtener(run_id)
+            informe = InformeDelphi.model_validate_json((self._dir(run_id) / "informe.json").read_text(encoding="utf-8"))
+            return InformeDelphi.model_validate(sanear_datos(informe))
 
     def informe_md(self, run_id: str) -> str:
-        return (self._dir(run_id) / "informe.md").read_text(encoding="utf-8")
+        with self._lock:
+            self.obtener(run_id)
+            return sanear_datos((self._dir(run_id) / "informe.md").read_text(encoding="utf-8"))
 
     def adr_zip(self, run_id: str) -> bytes:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archivo:
-            for ruta in sorted((self._dir(run_id) / "adr").glob("*.md")):
-                archivo.write(ruta, ruta.name)
-        return buffer.getvalue()
+        with self._lock:
+            self.obtener(run_id)
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archivo:
+                for ruta in sorted((self._dir(run_id) / "adr").glob("*.md")):
+                    archivo.writestr(sanear_datos(ruta.name), sanear_datos(ruta.read_text(encoding="utf-8")))
+            return buffer.getvalue()

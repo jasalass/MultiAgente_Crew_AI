@@ -33,9 +33,12 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
+import sys
 from typing import Any
 
 RAIZ = Path(__file__).resolve().parents[1]
+if str(RAIZ) not in sys.path:          # ejecutado por ruta: el paquete backend/ está en la raíz
+    sys.path.insert(0, str(RAIZ))
 MATRIZ = RAIZ / "data" / "escenarios" / "matriz.json"
 LINEA_BASE = RAIZ / "outputs" / "observabilidad" / "linea_base.json"
 TERMINALES = {"finalizado", "error", "cancelado"}

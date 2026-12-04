@@ -248,7 +248,10 @@ class ServicioDelphi:
         resumen = kpi_operacion.resumen_global(runs, registros_por_run, base or None,
                                                limites, obs.proveedores_de(self.pool))
         caso_erp = None
-        if erp:
+        # El cuestionario simulado es fijo y no trae las decisiones del gold: emparejarlo con el
+        # gold dejaría S2 siempre sin medir. En simulación se comparan IDs y alternativas.
+        erp_simulado = bool(erp) and all(calidad.es_simulado(registros_por_run.get(e.run_id, [])) for e in erp)
+        if erp and not erp_simulado:
             ruta_gold = os.getenv("DELPHI_GOLD")
             try:
                 caso_erp = calidad.cargar_referencia(RAIZ, Path(ruta_gold) if ruta_gold else None).casos.get("migracion_erp")

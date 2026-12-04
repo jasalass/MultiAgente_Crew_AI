@@ -24,10 +24,14 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+import sys
 from statistics import fmean, median
 from typing import Any, Callable
 
-from backend.delphi import kpi_operacion as kpi
+# Ejecutado por ruta (python scripts/...), Python no ve el paquete backend/ sin la raíz del repo.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from backend.delphi import kpi_operacion as kpi  # noqa: E402
 from backend.delphi import metricas
 
 RAIZ = Path(__file__).resolve().parents[1]

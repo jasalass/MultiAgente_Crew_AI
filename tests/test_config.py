@@ -148,3 +148,14 @@ def test_razonamiento_segun_proveedor_y_opciones_heredadas_del_moderador(monkeyp
     crear_llm(next(b for b in expertos if b.nombre == "NEMO"))     # OpenRouter
     assert creados[0]["extra_body"] == {"reasoning_effort": "none"}
     assert creados[1]["extra_body"] == {"reasoning": {"effort": "low"}} and creados[1]["max_tokens"] == 8000
+
+
+def test_toda_llamada_tiene_un_tope_de_espera_y_pocos_reintentos_internos():
+    from backend.delphi.config import REINTENTOS_HTTP, TIMEOUT_POR_DEFECTO, crear_llm
+    por_defecto = {b.nombre: b.timeout for b in leer_bloques(ENV)[0]}
+    assert set(por_defecto.values()) == {TIMEOUT_POR_DEFECTO}       # sin él, el cliente espera hasta 10 min
+    env = {**ENV, "LLM_TIMEOUT": "90", "LLM_TIMEOUT_NEMO": "200"}
+    tiempos = {b.nombre: b.timeout for b in leer_bloques(env)[0]}
+    assert tiempos.pop("NEMO") == 200 and set(tiempos.values()) == {90}
+    llm = crear_llm(Bloque("P", "familia/m", "http://127.0.0.1:1/v1", "no-se-usa", "P", timeout=90))
+    assert llm.timeout == 90 and llm.max_retries == REINTENTOS_HTTP

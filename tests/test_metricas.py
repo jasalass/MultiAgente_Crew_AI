@@ -5,6 +5,7 @@ para probar nombres distintos, decisiones no preguntadas ni citas inventadas.
 """
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from backend.api.main import ServicioDelphi, crear_app, motor_simulado
 from backend.api.store import RunStore
 from backend.delphi import metricas as m
+from backend.delphi.config import RAIZ
 from backend.delphi.asesor import verificar_ficha
 from backend.delphi.experts import NUCLEO
 from backend.delphi.simulado import pool_simulado
@@ -220,7 +222,8 @@ def test_endpoint_de_calidad_con_el_motor_simulado(tmp_path):
         con_sim = api.get("/metricas/calidad", params={"incluir_simulados": "true", "escenario": "clinica_base"}).json()
         vacio = api.get("/metricas/calidad", params={"escenario": "otro", "incluir_simulados": "true"}).json()
     assert solo_reales["runs_analizados"] == 0 and solo_reales["runs_simulados_excluidos"] == 1
-    assert con_sim["runs_analizados"] == 1 and con_sim["simulado"] and con_sim["gold_estado"] == "borrador"
+    estado = json.loads((RAIZ / "data" / "evaluacion" / "gold.json").read_text(encoding="utf-8"))["estado"]
+    assert con_sim["runs_analizados"] == 1 and con_sim["simulado"] and con_sim["gold_estado"] == estado
     assert set(con_sim["kpi"]) == {"P1", "P2", "P3", "C1", "C2"}
     assert con_sim["kpi"]["P2"]["valor"] is not None and con_sim["convergencia"][0]["rondas"]
     assert vacio["runs_analizados"] == 0

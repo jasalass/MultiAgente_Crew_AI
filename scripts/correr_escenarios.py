@@ -19,13 +19,18 @@ Uso, con la API ya iniciada (en otra terminal):
 ``--guardar-linea-base`` copia el resumen a outputs/observabilidad/linea_base.json: desde ahí la
 API compara cada KPI, de operación y de calidad, con la corrida de referencia (S14). La línea base
 se corre con DELPHI_RECORTAR_RONDA_K=false (queda registrado en el "meta" de cada run). No sobrescribe una línea base existente
-salvo con ``--forzar``. El paralelismo (DELPHI_PARALELO) es del servidor: para comparar 1 contra
+salvo con ``--forzar``. Tampoco la guarda si el gold (data/evaluacion/gold.json) no está «validado»:
+la reunión gold (docs/observabilidad/reunion_gold.md) va ANTES de la línea base, y mientras el gold
+esté en borrador KPI-P1 no se muestra, para que nadie ajuste el gold después de ver el resultado.
+``--recalcular-calidad <carpeta>`` vuelve a pedir la calidad de los runs de una corrida ya hecha
+(por ejemplo, con el gold recién validado) sin repetir los análisis. El paralelismo (DELPHI_PARALELO) es del servidor: para comparar 1 contra
 5, reiniciar la API con otro valor y correr el script de nuevo con otra ``--salida``.
 """
 from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import shutil
@@ -42,7 +47,26 @@ if str(RAIZ) not in sys.path:          # ejecutado por ruta: el paquete backend/
 MATRIZ = RAIZ / "data" / "escenarios" / "matriz.json"
 LINEA_BASE = RAIZ / "outputs" / "observabilidad" / "linea_base.json"
 TERMINALES = {"finalizado", "error", "cancelado"}
+OCULTO = "oculto hasta validar el gold"
 EMOJI = {"verde": "🟢", "ambar": "🟡", "rojo": "🔴", None: "—"}
+
+
+def ruta_gold() -> Path:
+    return Path(os.getenv("DELPHI_GOLD") or RAIZ / "data" / "evaluacion" / "gold.json")
+
+
+def estado_gold(ruta: Path | None = None) -> tuple[str, str | None]:
+    """Estado declarado en el gold y la huella SHA-256 del archivo (para saber con qué gold se midió)."""
+    ruta = ruta or ruta_gold()
+    try:
+        crudo = ruta.read_bytes()
+        return str(json.loads(crudo).get("estado", "desconocido")), hashlib.sha256(crudo).hexdigest()
+    except (OSError, ValueError):
+        return "desconocido", None
+
+
+def _p1_oculto(calidad: dict[str, Any], kpi: dict[str, Any]) -> bool:
+    return kpi.get("id") == "KPI-P1" and calidad.get("gold_estado") != "validado"
 
 
 def cargar_matriz(ruta: Path = MATRIZ) -> dict[str, Any]:
@@ -131,9 +155,15 @@ def consolidar(cliente: Any, ejecuciones: list[dict[str, Any]]) -> dict[str, Any
     if not ids:
         raise RuntimeError("No se ejecutó ningún escenario.")
     resumen = _ok(cliente.get("/metricas/resumen", params={"runs": ids}))
-    resumen["calidad"] = _ok(cliente.get("/metricas/calidad", params={
-        "runs": ids, "incluir_simulados": "true" if resumen.get("simulado") else "false"}))
+    resumen["calidad"] = calidad_de(cliente, ids, bool(resumen.get("simulado")))
     return resumen
+
+
+def calidad_de(cliente: Any, ids: str, simulado: bool) -> dict[str, Any]:
+    """KPI de calidad de esos runs, con la huella del gold con que se calcularon."""
+    calidad = _ok(cliente.get("/metricas/calidad", params={"runs": ids, "incluir_simulados": "true" if simulado else "false"}))
+    calidad["gold_sha256"] = estado_gold()[1]
+    return calidad
 
 
 def _csv(ruta: Path, filas: list[dict[str, Any]]) -> None:
@@ -172,7 +202,7 @@ def informe_md(resumen: dict[str, Any], ejecuciones: list[dict[str, Any]]) -> st
                    f"{calidad.get('runs_simulados_excluidos', 0)}).", "",
                    "| KPI | Indicador | Valor | Meta (S16) | Semáforo | Línea base |", "|---|---|---:|---|:---:|---:|"]
         for kpi in (calidad.get("kpi") or {}).values():
-            valor = "—" if kpi["valor"] is None else kpi["valor"]
+            valor = OCULTO if _p1_oculto(calidad, kpi) else "—" if kpi["valor"] is None else kpi["valor"]
             base = "—" if kpi.get("linea_base") is None else kpi["linea_base"]
             lineas.append(f"| {kpi['id']} | {kpi['nombre']} | {valor} | {kpi.get('meta', '')} | "
                           f"{EMOJI[kpi['semaforo']]} | {base} |")
@@ -234,14 +264,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--intervalo", type=float, default=2, help="segundos entre consultas de estado")
     ap.add_argument("--guardar-linea-base", action="store_true", help="guardar esta corrida como línea base (S14)")
     ap.add_argument("--forzar", action="store_true", help="reemplazar una línea base existente")
+    ap.add_argument("--gold-borrador", action="store_true",
+                    help="permitir guardar la línea base con el gold sin validar (luego, --recalcular-calidad)")
+    ap.add_argument("--recalcular-calidad", type=Path, metavar="CARPETA",
+                    help="recalcular la calidad de una corrida ya hecha, sin volver a lanzar los análisis")
     args = ap.parse_args(argv)
 
     import httpx
+    estado, _ = estado_gold()
+    if args.guardar_linea_base and estado != "validado" and not args.gold_borrador:
+        print(f"El gold está en estado «{estado}». La reunión gold (docs/observabilidad/reunion_gold.md) va antes "
+              "de la línea base: si el gold cambia después de ver los resultados, KPI-P1 deja de medir algo.\n"
+              "Valídalo (estado «validado», validado_por y fecha_validacion) o usa --gold-borrador y, tras la "
+              "reunión, --recalcular-calidad.")
+        return 2
+    clave = os.getenv("DELPHI_API_KEY", "").strip()
+    headers = {"X-API-Key": clave} if clave else {}
+    if args.recalcular_calidad:
+        return recalcular(args, headers)
     matriz = cargar_matriz(args.matriz)
     entradas = seleccionar(matriz, args.solo)
     salida = args.salida or RAIZ / "outputs" / "observabilidad" / datetime.now().strftime("%Y%m%d-%H%M%S")
-    clave = os.getenv("DELPHI_API_KEY", "").strip()
-    headers = {"X-API-Key": clave} if clave else {}
     with httpx.Client(base_url=args.api_url, timeout=60, headers=headers) as cliente:
         print(f"Corriendo {len(entradas)} escenario(s) contra {args.api_url}…", flush=True)
         ejecuciones = correr(cliente, entradas, matriz.get("config_base", {}),
@@ -249,13 +292,45 @@ def main(argv: list[str] | None = None) -> int:
         resumen = consolidar(cliente, ejecuciones)
     guardar(resumen, ejecuciones, salida)
     print(f"\nResultados en {salida}")
-    if resumen.get("simulado"):
-        print("AVISO: hay runs SIMULADOS; no sirven para sacar conclusiones sobre los modelos.")
-    for kpi in [*resumen["kpi"].values(), *((resumen.get("calidad") or {}).get("kpi") or {}).values(),
-                *(resumen.get("seguridad") or {}).values()]:
-        print(f"  {kpi['id']:7} {EMOJI[kpi['semaforo']]} {kpi['nombre']}: {kpi['valor']}")
+    imprimir(resumen)
     if args.guardar_linea_base:
         print(f"Línea base guardada en {guardar_linea_base(salida, forzar=args.forzar)}")
+    return 0
+
+
+def imprimir(resumen: dict[str, Any]) -> None:
+    if resumen.get("simulado"):
+        print("AVISO: hay runs SIMULADOS; no sirven para sacar conclusiones sobre los modelos.")
+    calidad = resumen.get("calidad") or {}
+    for kpi in [*resumen["kpi"].values(), *(calidad.get("kpi") or {}).values(), *(resumen.get("seguridad") or {}).values()]:
+        if _p1_oculto(calidad, kpi):
+            print(f"  {kpi['id']:7} —  {kpi['nombre']}: {OCULTO}")
+        else:
+            print(f"  {kpi['id']:7} {EMOJI[kpi['semaforo']]} {kpi['nombre']}: {kpi['valor']}")
+
+
+def recalcular_calidad(cliente: Any, carpeta: Path) -> dict[str, Any]:
+    """Pide de nuevo la calidad de los runs de ``carpeta`` (con el gold actual) y reescribe sus archivos."""
+    resumen = json.loads((carpeta / "resumen.json").read_text(encoding="utf-8"))
+    ejecuciones = json.loads((carpeta / "ejecuciones.json").read_text(encoding="utf-8"))
+    ids = ",".join(e["run_id"] for e in ejecuciones if e.get("run_id"))
+    if not ids:
+        raise RuntimeError(f"{carpeta} no tiene runs que recalcular.")
+    resumen["calidad"] = calidad_de(cliente, ids, bool(resumen.get("simulado")))
+    guardar(resumen, ejecuciones, carpeta)
+    return resumen
+
+
+def recalcular(args: argparse.Namespace, headers: dict[str, str]) -> int:
+    """Vuelve a pedir la calidad de los runs de una corrida ya hecha y reescribe sus resultados."""
+    import httpx
+    carpeta = args.recalcular_calidad
+    with httpx.Client(base_url=args.api_url, timeout=60, headers=headers) as cliente:
+        resumen = recalcular_calidad(cliente, carpeta)
+    print(f"Calidad recalculada en {carpeta} con el gold en estado «{resumen['calidad'].get('gold_estado')}».")
+    imprimir(resumen)
+    if args.guardar_linea_base:
+        print(f"Línea base guardada en {guardar_linea_base(carpeta, forzar=args.forzar)}")
     return 0
 
 

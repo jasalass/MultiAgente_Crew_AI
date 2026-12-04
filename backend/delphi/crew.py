@@ -47,6 +47,12 @@ class ExpertoDelphi(Agent):
     Los errores se guardan antes de relanzarlos: la herramienta de delegación de CrewAI
     los convierte en texto para el manager, y el motor necesita ver un 429 para reintentar
     o cambiar de modelo.
+
+    Tras el primer error, el worker ya no vuelve a llamar a su LLM en este Crew: relanza el
+    mismo error. Si no, el Moderador re-delega (hasta MAX_ITER_MODERADOR veces), CrewAI
+    reintenta cada delegación y el cliente HTTP cada llamada: en la prueba real del 04-12-2026
+    un 413 de Qwen se repitió 36 veces. Los reintentos con espera y el cambio de modelo los
+    hace engine.py, con un Crew y un worker nuevos en cada intento.
     """
 
     _enunciado: str = PrivateAttr(default="")
@@ -66,6 +72,8 @@ class ExpertoDelphi(Agent):
         return self._error
 
     def execute_task(self, task: Task, context: str | None = None, tools: list | None = None) -> Any:
+        if self._error is not None:
+            raise self._error
         sellada = Task(description=self._enunciado, expected_output=SALIDA_ESPERADA_EXPERTO, agent=self)
         try:
             resultado = super().execute_task(sellada, None, tools)
@@ -94,6 +102,7 @@ def crear_worker(experto: dict[str, Any], llm: Any) -> ExpertoDelphi:
     return ExpertoDelphi(
         role=experto["role"], goal=experto["goal"], backstory=experto["backstory"], llm=llm,
         allow_delegation=False, max_iter=MAX_ITER_EXPERTO, memory=False, cache=False, verbose=False,
+        max_retry_limit=0,            # los reintentos los hace engine.py (con espera y cambio de modelo)
     )
 
 

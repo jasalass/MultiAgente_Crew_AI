@@ -481,7 +481,7 @@ _CAMPOS_METRICA = {
 }
 _CAMPOS_META = {"simulado", "paralelo", "pausa_s", "expertos", "asignacion", "min_rondas", "max_rondas",
                 "umbral_iqr", "umbral_consenso_global", "modelos", "origen", "recortar_ronda_k", "seed"}
-_MOTIVOS_CAMBIO = {"límite de tasa persistente", "respuesta inválida", "modelo no disponible"}
+_MOTIVOS_CAMBIO = {"límite de tasa persistente", "respuesta inválida", "modelo no disponible", "modelo lento"}
 _RESULTADOS = {"ok", "error", "incompleto", "cancelado", "http_413", "http_429", "http_404", "http_5xx", "timeout", "json_invalido"}
 
 

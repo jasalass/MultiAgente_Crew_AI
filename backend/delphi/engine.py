@@ -170,6 +170,13 @@ def _modelo_no_disponible(error: Exception) -> bool:
                                     "request too large"))
 
 
+def _es_lento(error: Exception) -> bool:
+    """Venció el tope de espera de la llamada (LLM_TIMEOUT): reintentar con el mismo modelo
+    repetiría la espera, así que se cambia de modelo de inmediato."""
+    texto = str(error).lower()
+    return "timed out" in texto or "timeout" in texto
+
+
 def _modelo(llm: Any) -> str:
     return str(getattr(llm, "model", "desconocido"))
 
@@ -229,7 +236,8 @@ def ejecutar_ronda_crewai(moderadores: Any, expertos: list[dict], llms: dict[str
 
     El texto devuelto es la salida del EXPERTO, no la respuesta final del Moderador (crew.py).
     Antes de lanzar cada experto se llama a `revisar_cancelacion`; los que ya están respondiendo
-    terminan. Si un 429 persiste o el modelo ya no existe, y no es culpa del Moderador,
+    terminan. Si un 429 persiste, el modelo ya no existe o no responde dentro de su tope de espera,
+    y no es culpa del Moderador,
     `cambiar_modelo(id, motivo)` da otro LLM para ese experto; `llms` se actualiza en el lugar
     para que el motor registre el modelo que de verdad respondió. `al_responder(id, texto)` avisa
     apenas responde cada experto (desde el hilo que llamó), para mostrarlo en vivo.
@@ -257,10 +265,12 @@ def ejecutar_ronda_crewai(moderadores: Any, expertos: list[dict], llms: dict[str
                 break
             except Exception as error:
                 nuevo = None
-                caido = _modelo_no_disponible(error)
-                if (cambiar_modelo and (caido or _es_limite_de_tasa(error))
+                caido, lento = _modelo_no_disponible(error), _es_lento(error)
+                if (cambiar_modelo and (caido or lento or _es_limite_de_tasa(error))
                         and not _culpa_del_moderador(error, moderadores)):
-                    nuevo = cambiar_modelo(e["id"], "modelo no disponible" if caido else "límite de tasa persistente")
+                    motivo = ("modelo no disponible" if caido else "modelo lento" if lento
+                              else "límite de tasa persistente")
+                    nuevo = cambiar_modelo(e["id"], motivo)
                 if nuevo is None:
                     raise
                 llms[e["id"]] = nuevo
@@ -553,7 +563,7 @@ class DelphiEngine:
 
     def _cambiar_modelo(self, experto_id: str, ronda: int, llms: dict[str, Any],
                         motivo: str = "límite de tasa persistente") -> Any:
-        """Pide otro modelo para el experto (429 persistente o modelo caído) y emite cambio_modelo."""
+        """Pide otro modelo para el experto (429 persistente, modelo caído o lento) y emite cambio_modelo."""
         if self._modelo_alternativo is None:
             return None
         caido = motivo == "modelo no disponible"

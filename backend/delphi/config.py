@@ -9,6 +9,10 @@ pero lento o con pocas peticiones al día. Opcionales por bloque: LLM_FAMILIA_<N
 LLM_REASONING_<N> (low|medium|high), LLM_MAX_TOKENS_<N> y LLM_TIMEOUT_<N> (segundos).
 Un bloque sin key se omite.
 
+Toda llamada tiene un tope de espera: LLM_TIMEOUT_<N>, o LLM_TIMEOUT para todos, o 120 s. Sin él,
+el cliente de OpenAI espera hasta 10 minutos por intento y un proveedor saturado (p. ej. un 503 de
+Gemini por alta demanda) deja colgado todo el run. Al vencer, el motor cambia de modelo al experto.
+
 Las keys nunca salen de este módulo: listar_modelos() devuelve nombre, proveedor y familia.
 """
 from __future__ import annotations
@@ -26,6 +30,8 @@ from backend.delphi.asignacion import AFINES, asignar_modelos
 
 RAIZ = Path(__file__).resolve().parents[2]
 PREFIJO_MODERADOR = "MODERADOR"
+TIMEOUT_POR_DEFECTO = 120.0          # segundos por llamada (LLM_TIMEOUT lo cambia para todos)
+REINTENTOS_HTTP = 1                  # reintentos internos del cliente; los de 429/5xx los maneja engine.py
 _PAREJA = {a: b for a, b in AFINES} | {b: a for a, b in AFINES}
 
 # Subcadena del nombre del modelo -> familia. El orden importa: "gpt-oss" antes que "gpt".
@@ -65,6 +71,7 @@ def leer_bloques(entorno: Mapping[str, str]) -> tuple[list[Bloque], list[Bloque]
     """(expertos, moderadores, puntuales) a partir de las variables de entorno."""
     url_por_defecto = entorno.get("LLM_BASE_URL_GROQ", "").strip()
     modelo_moderador = entorno.get("LLM_MODEL_MODERADOR", "").strip()
+    timeout_global = float(entorno.get("LLM_TIMEOUT", "").strip() or TIMEOUT_POR_DEFECTO)
     expertos: list[Bloque] = []
     moderadores: list[Bloque] = []
     puntuales: list[Bloque] = []
@@ -86,7 +93,7 @@ def leer_bloques(entorno: Mapping[str, str]) -> tuple[list[Bloque], list[Bloque]
         bloque = Bloque(nombre=nombre, modelo=modelo, base_url=base_url, api_key=api_key,
                         familia=opcion("FAMILIA") or familia_de(modelo),
                         reasoning=opcion("REASONING"),
-                        max_tokens=int(tope) if tope else None, timeout=float(espera) if espera else None)
+                        max_tokens=int(tope) if tope else None, timeout=float(espera) if espera else timeout_global)
         if es_moderador:
             moderadores.append(bloque)
         elif entorno.get(f"LLM_USO_{nombre}", "").strip().lower() == "puntual":
@@ -109,7 +116,8 @@ def crear_llm(bloque: Bloque) -> Any:
         extra["max_tokens"] = bloque.max_tokens
     if bloque.timeout:
         extra["timeout"] = bloque.timeout
-    return LLM(model=f"openai/{bloque.modelo}", api_key=bloque.api_key, base_url=bloque.base_url, **extra)
+    return LLM(model=f"openai/{bloque.modelo}", api_key=bloque.api_key, base_url=bloque.base_url,
+               max_retries=REINTENTOS_HTTP, **extra)
 
 
 class ModelPool:

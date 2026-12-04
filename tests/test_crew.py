@@ -70,3 +70,25 @@ def test_el_error_del_experto_queda_registrado_aunque_crewai_lo_oculte(monkeypat
                                                                     coworker=experto["role"])
     assert isinstance(texto, str)                               # CrewAI lo convirtió en texto…
     assert "429" in str(worker.error) and worker.salida is None  # …pero el motor lo ve
+
+
+def test_tras_un_error_el_moderador_no_puede_hacer_que_el_experto_repita_la_llamada(monkeypatch):
+    from crewai import Agent
+    from crewai.tools.agent_tools.delegate_work_tool import DelegateWorkTool
+    llamadas = []
+
+    def falla(self, *a, **k):
+        llamadas.append(1)
+        raise RuntimeError("Error code: 413 - Request too large")
+    monkeypatch.setattr(Agent, "execute_task", falla)
+    experto = get_experto("seguridad")
+    worker = crear_worker(experto, _llm())
+    assert worker.max_retry_limit == 0
+    crear_tarea_experto(worker, "P", experto["role"])
+    herramienta = DelegateWorkTool(agents=[worker], description="d")
+    for _ in range(6):                                          # el Moderador re-delega varias veces
+        herramienta._run(task="t", context=None, coworker=experto["role"])
+    assert len(llamadas) == 1 and "413" in str(worker.error)
+    crear_tarea_experto(worker, "P", experto["role"])           # un intento nuevo del motor sí llama
+    herramienta._run(task="t", context=None, coworker=experto["role"])
+    assert len(llamadas) == 2

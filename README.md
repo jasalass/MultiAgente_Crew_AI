@@ -484,10 +484,14 @@ MultiAgente_Crew_AI/
 ├── scripts/
 │   ├── experimento_sesgo.py       # control mono vs auto               — Jenaro
 │   ├── correr_escenarios.py       # matriz de escenarios → KPI de operación (EP3) — Juan
+│   ├── analizar_trazas.py         # hallazgos de las trazas (EP3, IE3)  — Pamela
+│   ├── datos_informe.py           # tablas y figuras del informe EP3 a partir de dos corridas
+│   ├── exportar_informe.py        # informe EP3 a Word/PDF, con control de las 5 páginas
 │   └── indexar_conocimiento.py    # construye el índice de la ley y la memoria (RAG)
 ├── docs/                          # arquitectura.drawio, img/ (diagramas), material_clase/
 ├── outputs/runs/<run_id>/         # informe.md, adr/, rondas.json, eventos.jsonl, metricas.jsonl, ficha_contexto.md
 ├── outputs/observabilidad/        # corridas de escenarios y linea_base.json (EP3)
+├── outputs/informe/               # informe EP3 exportado (Word y PDF, se entrega por AVA)
 ├── outputs/memoria/               # memoria institucional (índice de análisis terminados)
 └── tests/
 ```
@@ -539,7 +543,8 @@ LLM_MODEL_GEMMA=gemma-4-31b-it
 
 LLM_API_KEY_GEMINI=...
 LLM_BASE_URL_GEMINI=https://generativelanguage.googleapis.com/v1beta/openai/
-LLM_MODEL_GEMINI=gemini-flash-latest
+LLM_MODEL_GEMINI=gemini-3.5-flash-lite
+LLM_TIMEOUT_GEMINI=90                                 # tope de espera por llamada (por defecto 120 s, o LLM_TIMEOUT)
 
 # Opcional: un LLM puntual (ver más abajo). Hoy no se usa.
 # LLM_API_KEY_NEMOTRON=...
@@ -551,17 +556,20 @@ LLM_MODEL_GEMINI=gemini-flash-latest
 
 **LLM puntual.** Un bloque con `LLM_USO_<N>=puntual` no se asigna a ningún experto. Se usa solo en las dos llamadas únicas y de más valor: generar el cuestionario (identificar las decisiones clave) y consolidar los riesgos. Sirve para un modelo bueno pero lento o con pocas peticiones diarias. Se intenta una vez y, si falla, la llamada la hace el Moderador y el informe lo avisa. Sin bloque puntual, ambas llamadas las hace el Moderador. Nemotron se probó en este rol y se descartó: tardaba de 1 a 6 minutos, mientras que gpt-oss-120b genera un cuestionario de calidad comparable en unos 6 segundos.
 
+**Tope de espera.** Toda llamada tiene un límite: `LLM_TIMEOUT_<N>`, o `LLM_TIMEOUT` para todos, o 120 s, con un solo reintento interno del cliente. Sin él, el cliente de OpenAI espera hasta 10 minutos por intento: en la prueba del 04-12-2026 Gemini, saturado (503), tuvo una llamada de 812 s y el run no terminó. Al vencer el tope, el motor cambia el modelo del experto (`cambio_modelo` con motivo «modelo lento») sin reintentar con el mismo.
+
 Un bloque con la key vacía se omite. La familia se deduce del nombre del modelo; si no, se indica con `LLM_FAMILIA_<N>`. Los límites de los proveedores son **por cuenta y por modelo**: dos keys de la misma cuenta comparten el límite de cada modelo.
 
-**Modelos en uso** (probados de punta a punta el 23-10-2026):
+**Modelos en uso** (probados de punta a punta el 04-12-2026: un análisis de `clinica_con_pii` en unos 5 min):
 
 | Rol | Modelo | Proveedor | Nota |
 |-----|--------|-----------|------|
-| Moderador, cuestionario y riesgos | `openai/gpt-oss-120b` (4 keys de cuentas distintas) | Groq | Rápido (~6 s por cuestionario) |
-| Experto | `gemini-3.5-flash` | Google AI Studio | La cuota diaria gratuita es **por modelo**: si una versión la agota (pasó con `gemini-flash-latest`), se puede usar otra |
-| Experto | `gemma-4-31b-it` | Google AI Studio | Lento (~2 min por respuesta) |
-| Experto | `openai/gpt-oss-20b` | Groq | Razonamiento `low` y `LLM_MAX_TOKENS=2200`. **Solo alcanza para la ronda 1:** desde la ronda 2 el prompt (con la respuesta anterior y el feedback, más lo que agrega CrewAI) supera su límite de 8000 tokens por minuto, y el motor le pasa el experto a otro modelo (evento `cambio_modelo`) |
-| Descartados | Qwen (límite de 1000 tokens/min), MiniMax (dejó de ser gratis), Nemotron (lento), Gemini Pro (fuera del plan gratuito) | | |
+| Moderador, Asesor, cuestionario y riesgos | `openai/gpt-oss-120b` (4 keys de cuentas distintas) | Groq | Rápido; razonamiento `low` y `LLM_MAX_TOKENS=4000` |
+| Experto | `gemini-3.5-flash-lite` | Google AI Studio | `gemini-flash-latest` y `gemma-4-31b-it` respondían 503 (alta demanda) y `gemini-3.5-flash` tardaba ~25 s hasta en un prompt mínimo |
+| Experto | `openai/gpt-oss-20b` | Groq | Razonamiento `low` y `LLM_MAX_TOKENS=2200`. Sin el recorte de la ronda k, desde la ronda 2 el prompt supera su límite de 8000 tokens por minuto (413) y el motor le cambia el modelo al experto |
+| Experto | `qwen/qwen3.8-27b` | Groq | Mismo problema que GPT-OSS 20B en la ronda 2 (Groq le limita los tokens de entrada y los de salida por minuto) |
+| Experto | `nvidia/nemotron-3-ultra-550b-a55b:free` | OpenRouter | Lento (~100 s por respuesta, `LLM_TIMEOUT=180`) y con 50 peticiones al día: alcanza para la demo, no para la matriz completa en un día |
+| Descartados | MiniMax M3.1 Flash (la variante `:free` se retiró el 22-10-2026), Gemini Pro (fuera del plan gratuito) | | |
 
 **`ModelPool` (`backend/delphi/config.py`):**
 
@@ -946,6 +954,14 @@ Con `USE_MOCKS=false` en el `.env`, el frontend usa la API. Para una demo sin ke
 ```powershell
 .venv\Scripts\python.exe -m scripts.correr_escenarios --solo clinica_base erp_base marketplace_base
 .venv\Scripts\python.exe -m scripts.correr_escenarios --salida outputs/observabilidad/s14 --guardar-linea-base
+```
+
+La línea base exige el gold validado en la [reunión gold](docs/observabilidad/reunion_gold.md): mientras esté en borrador, el script no la guarda y oculta KPI-P1. Con el gold ya validado, `--recalcular-calidad <carpeta>` recalcula la calidad de una corrida hecha sin repetir los análisis. Para el informe (secciones 2 y 3, figuras) y su exportación a Word/PDF:
+
+```powershell
+.venv\Scripts\python.exe scripts/analizar_trazas.py                       # hallazgos → docs/observabilidad/hallazgos.md
+.venv\Scripts\python.exe scripts/datos_informe.py --base outputs/observabilidad/s14 --final outputs/observabilidad/s16
+.venv\Scripts\python.exe scripts/exportar_informe.py --entrega            # outputs/informe/informe_ep3.docx y .pdf
 ```
 
 Detalle del formato, los endpoints, los KPI y las variables en [`docs/observabilidad/telemetria.md`](docs/observabilidad/telemetria.md).

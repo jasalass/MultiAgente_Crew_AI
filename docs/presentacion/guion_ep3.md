@@ -20,7 +20,7 @@ Hace falta el `.env` real, con las keys de Google AI Studio y Groq, y además `D
    .venv/bin/python -m uvicorn backend.api.main:app --port 8000          # terminal 1
    .venv/bin/python scripts/correr_escenarios.py --guardar-linea-base   # terminal 2
    ```
-   Guarda `outputs/observabilidad/linea_base.json`. Con modelos reales cada análisis toma de 5 a 9 min y la matriz tiene 22 corridas: hay que contar **2 a 3 horas** y lanzarla con tiempo, por los límites por minuto de los planes gratuitos.
+   Guarda `outputs/observabilidad/linea_base.json`. El gold ya está validado (04-12-2026); sin eso el script no guarda la línea base. Con modelos reales cada análisis toma unos 5 min (prueba del 04-12-2026: 5,1 min sin recorte y 4,4 min con recorte) y la matriz tiene 22 corridas: hay que contar **unas 2 horas**. Ojo con los **límites diarios**: Nemotron (OpenRouter `:free`) admite 50 peticiones al día y cada análisis usa ~170 mil tokens con el recorte (~440 mil sin él, casi todo del Moderador en Groq). Si un proveedor se agota, el motor cambia de modelo y queda registrado; si se agota el Moderador, conviene partir la matriz en dos días con `--solo`.
 2. **Corrida final (con corrección).** Se detiene la API, se cambia a `DELPHI_RECORTAR_RONDA_K=true`, se levanta de nuevo y se corre `scripts/correr_escenarios.py` sin `--guardar-linea-base`.
 3. **Hallazgos:** `.venv/bin/python scripts/analizar_trazas.py` regenera `docs/observabilidad/hallazgos.md` con los runs reales.
 4. **Dashboard:** `.venv/bin/python -m streamlit run frontend/app.py` → página **Observabilidad**.
@@ -159,7 +159,12 @@ Unos 3 min 20 s por persona, cumpliendo la «participación equitativa».
 
 ## 3. Video de la demo (3 a 4 min, con datos reales)
 
-Se graba **después** de la corrida final. Sirve como respaldo de la demo en vivo y como evidencia para el informe.
+Se graba **después** de la corrida final, con la API levantada con la configuración final (`DELPHI_RECORTAR_RONDA_K=true`) y la misma `DELPHI_API_KEY` en la API y en Streamlit (`USE_MOCKS=false`). El análisis de `clinica_con_pii` tarda unos 4 a 5 min: se graba completo y en la edición se acelera la espera. Sirve como respaldo de la demo en vivo y como evidencia para el informe.
+
+```bash
+DELPHI_API_KEY=<clave> DELPHI_RECORTAR_RONDA_K=true .venv/bin/python -m uvicorn backend.api.main:app --port 8000
+DELPHI_API_KEY=<clave> USE_MOCKS=false .venv/bin/python -m streamlit run frontend/app.py
+```
 
 | Paso | Acción en pantalla | Narración (resumida) |
 |---|---|---|

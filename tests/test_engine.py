@@ -270,6 +270,28 @@ def test_modelo_retirado_cambia_de_inmediato_y_no_se_vuelve_a_ofrecer(monkeypatc
     assert next(e for e in eventos if e.tipo == "cambio_modelo").payload["motivo"] == "modelo no disponible"
 
 
+def test_modelo_lento_cambia_de_inmediato_sin_reintentar_con_el_mismo(monkeypatch):
+    intentos = []
+
+    def responder(worker):
+        if worker.llm.model.endswith("lento"):
+            intentos.append(worker.llm.model)
+            raise ConnectionError("Failed to connect to OpenAI API: Request timed out.")
+        return _salida(CONSENSO[0])
+    _crew_falso(monkeypatch, responder)
+    pedidos = []
+
+    def alternativo(experto_id, caido=False):
+        pedidos.append((experto_id, caido))
+        return _llm("respaldo")
+    llms = {"cloud": _llm("lento"), "moderador": [_llm("moderador")]}
+    motor = _motor_crewai(lambda i: llms.get(i, _llm("sano")), modelo_alternativo=alternativo)
+    informe, eventos = _correr(motor)
+    assert len(intentos) == 1 and pedidos == [("cloud", False)]     # no se repite la espera ni se veta al modelo
+    assert next(e for e in eventos if e.tipo == "cambio_modelo").payload["motivo"] == "modelo lento"
+    assert {r.modelo for r in informe.respuestas if r.rol == "cloud"} == {_llm("respaldo").model}
+
+
 def test_el_cuestionario_se_acota_a_las_reglas_del_readme():
     from backend.delphi.engine import acotar_cuestionario
     from backend.delphi.models import Cuestionario

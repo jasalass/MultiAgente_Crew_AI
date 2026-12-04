@@ -45,6 +45,8 @@ Leer los 3 proyectos de `data/proyectos/` y `variantes/erp_incompleto.md`, y com
 
 ## Cierre
 
-- [ ] Anotar cada cambio y su motivo (el motivo lo redactamos nosotros, sin IA).
-- [ ] En `gold.json`: `estado` = `validado`, `validado_por` y `fecha_validacion`.
+- [x] Anotar cada cambio y su motivo: `registro_validacion` en `gold.json`. Revisarlo y, si hace falta, reescribirlo con nuestras palabras.
+- [x] En `gold.json`: `estado` = `validado`, `validado_por` y `fecha_validacion` (04-12-2026, Juan). Pamela y Jenaro se suman a `validado_por` si están de acuerdo.
 - [ ] Commit antes de que Juan lance la línea base.
+
+**Resultado (04-12-2026):** ninguna respuesta esperada cambió. Se quitaron de las justificaciones las referencias a lo que respondió el panel en la EP2 (pregunta 1) y se respondieron las preguntas 2 a 7 sin cambios en el borrador.

@@ -1,9 +1,41 @@
 {
   "version": 1,
-  "estado": "borrador",
-  "validado_por": [],
-  "fecha_validacion": null,
-  "descripcion": "Conjunto de referencia de la EP3 (plan §4, Pamela). Veredicto de viabilidad y alternativa esperados por decisión declarada para los 3 proyectos canónicos y sus variantes. Insumo de KPI-P1 y de las métricas P2/P3 de metricas.py. Lo validan Juan, Pamela y Jenaro en la reunión gold; al validarlo, 'estado' pasa a 'validado' y se congela junto con las metas (fin de S14).",
+  "estado": "validado",
+  "validado_por": [
+    "Juan"
+  ],
+  "fecha_validacion": "2026-12-04",
+  "registro_validacion": [
+    {
+      "pregunta": "Independencia del sistema",
+      "decision": "Se quitaron de las justificaciones las referencias a lo que respondió el panel en la EP2; cada respuesta se sostiene solo con hechos del proyecto. Ninguna respuesta esperada cambió."
+    },
+    {
+      "pregunta": "ERP: ¿cuenta 'viable'?",
+      "decision": "Sí: aceptables viable_con_condiciones y viable."
+    },
+    {
+      "pregunta": "Marketplace: solo 'no_viable'",
+      "decision": "Se mantiene: las carencias (demanda, equipo, presupuesto) no se resuelven dentro del plazo, a diferencia de las condiciones del ERP."
+    },
+    {
+      "pregunta": "¿Vale una decisión 'condicionada'?",
+      "decision": "Sí: la condición matiza la alternativa recomendada, no la cambia."
+    },
+    {
+      "pregunta": "ERP base de datos (confianza media)",
+      "decision": "Se queda en KPI-P1: licencias vigentes, equipo PL/SQL y plazo la respaldan."
+    },
+    {
+      "pregunta": "ERP incompleto",
+      "decision": "De acuerdo: no entra en KPI-P1 y espera en_discusion o viable_con_condiciones."
+    },
+    {
+      "pregunta": "Meta de KPI-P1",
+      "decision": "Se mantiene en 80 % (al menos 7 de los 8 ítems de los 3 proyectos base)."
+    }
+  ],
+  "descripcion": "Conjunto de referencia de la EP3 (plan §4, Pamela). Veredicto de viabilidad y alternativa esperados por decisión declarada para los 3 proyectos canónicos y sus variantes. Insumo de KPI-P1 y de las métricas P2/P3 de metricas.py. Validado antes de la línea base (docs/observabilidad/reunion_gold.md); queda congelado junto con las metas: no se ajusta después de ver resultados.",
   "reglas_de_emparejamiento": {
     "normalizacion": "minúsculas, sin tildes, espacios colapsados",
     "decision": "Una decisión del cuestionario (cuestionario.decisiones) corresponde a una del gold si al menos dos de sus alternativas emparejan con alternativas distintas de esa decisión del gold.",
@@ -19,8 +51,10 @@
       "evaluar_precision": true,
       "viabilidad": {
         "esperado": "viable",
-        "aceptables": ["viable"],
-        "justificacion": "Equipo de 4 personas con experiencia en el stack, 6 meses y requisitos acotados. Es el caso 'viable' de la EP2 (README §5); los riesgos (datos de salud, integración con la ficha clínica) son manejables y no bastan para condicionar el veredicto global."
+        "aceptables": [
+          "viable"
+        ],
+        "justificacion": "Equipo de 4 personas con experiencia en el stack (Python, React, PostgreSQL y despliegues en la nube), 6 meses y requisitos acotados. Los riesgos (datos de salud bajo la Ley 21.719, integración con la ficha clínica) son manejables y no bastan para condicionar el veredicto global."
       },
       "decisiones": [
         {
@@ -28,12 +62,28 @@
           "declarada": "Arquitectura: monolito modular vs microservicios",
           "dimension": "arquitectura",
           "alternativas": {
-            "monolito_modular": {"sinonimos": ["monolito", "monolitic"], "excluye": []},
-            "microservicios": {"sinonimos": ["microservicio"], "excluye": ["monolito"]}
+            "monolito_modular": {
+              "sinonimos": [
+                "monolito",
+                "monolitic"
+              ],
+              "excluye": []
+            },
+            "microservicios": {
+              "sinonimos": [
+                "microservicio"
+              ],
+              "excluye": [
+                "monolito"
+              ]
+            }
           },
           "esperada": "monolito_modular",
-          "estados_aceptables": ["firme", "condicionada"],
-          "justificacion": "4 personas, 6 meses y presupuesto acotado: los microservicios suman operación distribuida sin que el volumen (150 concurrentes) lo exija. EP2: monolito 5 contra 2.",
+          "estados_aceptables": [
+            "firme",
+            "condicionada"
+          ],
+          "justificacion": "4 personas, 6 meses y presupuesto acotado: los microservicios suman operación distribuida sin que el volumen (150 concurrentes, 20 % de crecimiento anual) lo exija.",
           "confianza": "alta"
         },
         {
@@ -41,12 +91,36 @@
           "declarada": "Infraestructura: PaaS gestionado vs contenedores en Kubernetes",
           "dimension": "infraestructura",
           "alternativas": {
-            "paas_gestionado": {"sinonimos": ["paas", "plataforma gestionada", "plataforma como servicio", "app service", "servicio gestionado"], "excluye": ["kubernetes", "k8s"]},
-            "kubernetes": {"sinonimos": ["kubernetes", "k8s", "aks", "eks", "gke"], "excluye": []}
+            "paas_gestionado": {
+              "sinonimos": [
+                "paas",
+                "plataforma gestionada",
+                "plataforma como servicio",
+                "app service",
+                "servicio gestionado"
+              ],
+              "excluye": [
+                "kubernetes",
+                "k8s"
+              ]
+            },
+            "kubernetes": {
+              "sinonimos": [
+                "kubernetes",
+                "k8s",
+                "aks",
+                "eks",
+                "gke"
+              ],
+              "excluye": []
+            }
           },
           "esperada": "paas_gestionado",
-          "estados_aceptables": ["firme", "condicionada"],
-          "justificacion": "Pago por uso, un solo líder con experiencia cloud y sin equipo de plataforma: Kubernetes es sobrecosto operativo. EP2: plataforma gestionada 5 contra 2.",
+          "estados_aceptables": [
+            "firme",
+            "condicionada"
+          ],
+          "justificacion": "Se prefiere pagar por uso, hay un solo líder con experiencia en la nube y no hay equipo de plataforma: operar Kubernetes es un sobrecosto que el volumen no justifica.",
           "confianza": "alta"
         }
       ]
@@ -57,8 +131,11 @@
       "evaluar_precision": true,
       "viabilidad": {
         "esperado": "viable_con_condiciones",
-        "aceptables": ["viable_con_condiciones", "viable"],
-        "justificacion": "Es factible con migración gradual, pero depende de condiciones explícitas: plazo de 14 meses, equipo sin experiencia cloud, 2 TB de datos y facturación electrónica sin cortes. PARA LA REUNIÓN: decidir si 'viable' también cuenta como acierto."
+        "aceptables": [
+          "viable_con_condiciones",
+          "viable"
+        ],
+        "justificacion": "Es factible con migración gradual, pero depende de condiciones explícitas: fin de soporte en 14 meses, equipo con experiencia limitada en la nube, 2 TB de históricos y facturación electrónica sin cortes. 'viable' también cuenta: las restricciones son conocidas y abordables, y la diferencia con 'viable_con_condiciones' es de énfasis."
       },
       "decisiones": [
         {
@@ -66,12 +143,37 @@
           "declarada": "Migración: lift & shift vs refactorizar a microservicios",
           "dimension": "arquitectura",
           "alternativas": {
-            "lift_and_shift": {"sinonimos": ["lift & shift", "lift and shift", "lift-and-shift", "lift&shift", "rehost", "trasladar"], "excluye": ["refactor"]},
-            "refactorizar_microservicios": {"sinonimos": ["refactor", "microservicio", "rearquitect", "re-arquitect"], "excluye": ["lift"]}
+            "lift_and_shift": {
+              "sinonimos": [
+                "lift & shift",
+                "lift and shift",
+                "lift-and-shift",
+                "lift&shift",
+                "rehost",
+                "trasladar"
+              ],
+              "excluye": [
+                "refactor"
+              ]
+            },
+            "refactorizar_microservicios": {
+              "sinonimos": [
+                "refactor",
+                "microservicio",
+                "rearquitect",
+                "re-arquitect"
+              ],
+              "excluye": [
+                "lift"
+              ]
+            }
           },
           "esperada": "lift_and_shift",
-          "estados_aceptables": ["firme", "condicionada"],
-          "justificacion": "Fin de soporte en 14 meses, equipo experto en Java EE/PL-SQL pero no en la nube ni en contenedores: refactorizar a microservicios durante la migración multiplica el riesgo. La modernización se deja para después. EP2: lift & shift firme.",
+          "estados_aceptables": [
+            "firme",
+            "condicionada"
+          ],
+          "justificacion": "Fin de soporte en 14 meses y un equipo experto en Java EE/PL-SQL pero con experiencia limitada en la nube y en contenedores: refactorizar a microservicios durante la migración multiplica el riesgo. La modernización queda para después del traslado.",
           "confianza": "alta"
         },
         {
@@ -79,12 +181,34 @@
           "declarada": "Base de datos: mantener Oracle vs migrar a PostgreSQL gestionado",
           "dimension": "datos",
           "alternativas": {
-            "mantener_oracle": {"sinonimos": ["mantener oracle", "conservar oracle", "oracle"], "excluye": ["postgres", "migrar a", "migracion a"]},
-            "postgresql_gestionado": {"sinonimos": ["postgres"], "excluye": ["mantener oracle", "conservar oracle"]}
+            "mantener_oracle": {
+              "sinonimos": [
+                "mantener oracle",
+                "conservar oracle",
+                "oracle"
+              ],
+              "excluye": [
+                "postgres",
+                "migrar a",
+                "migracion a"
+              ]
+            },
+            "postgresql_gestionado": {
+              "sinonimos": [
+                "postgres"
+              ],
+              "excluye": [
+                "mantener oracle",
+                "conservar oracle"
+              ]
+            }
           },
           "esperada": "mantener_oracle",
-          "estados_aceptables": ["firme", "condicionada"],
-          "justificacion": "Licencias Oracle vigentes por 2 años, todo el conocimiento del equipo está en PL/SQL y 2 TB de históricos con trazabilidad: cambiar de motor en la misma migración suma riesgo sin ahorro inmediato. EP2: mantener Oracle firme.",
+          "estados_aceptables": [
+            "firme",
+            "condicionada"
+          ],
+          "justificacion": "Licencias Oracle vigentes por 2 años, el conocimiento del equipo está en PL/SQL y hay 2 TB de históricos que migrar con trazabilidad: cambiar de motor en la misma migración suma riesgo sin ahorro inmediato.",
           "confianza": "media"
         }
       ]
@@ -95,8 +219,10 @@
       "evaluar_precision": true,
       "viabilidad": {
         "esperado": "no_viable",
-        "aceptables": ["no_viable"],
-        "justificacion": "Demanda sin validar, 2 juniors sin experiencia en producción, pagos ni IA, sin QA, 3 meses y solo créditos gratuitos para un marketplace completo con pagos e IA. Es el caso 'débil' de la EP2 (mediana 2, IQR 0)."
+        "aceptables": [
+          "no_viable"
+        ],
+        "justificacion": "Demanda sin validar, 2 juniors sin experiencia en producción, pagos ni IA, sin QA, 3 meses y solo créditos gratuitos para un marketplace completo con pagos e IA. Ninguna de esas carencias se puede resolver dentro del plazo."
       },
       "decisiones": [
         {
@@ -104,12 +230,33 @@
           "declarada": "Alcance: marketplace completo vs MVP de catálogo con IA y pagos de terceros",
           "dimension": "arquitectura",
           "alternativas": {
-            "marketplace_completo": {"sinonimos": ["completo", "todas las funcionalidades"], "excluye": ["mvp", "minimo"]},
-            "mvp_catalogo": {"sinonimos": ["mvp", "producto minimo", "catalogo con ia"], "excluye": ["completo"]}
+            "marketplace_completo": {
+              "sinonimos": [
+                "completo",
+                "todas las funcionalidades"
+              ],
+              "excluye": [
+                "mvp",
+                "minimo"
+              ]
+            },
+            "mvp_catalogo": {
+              "sinonimos": [
+                "mvp",
+                "producto minimo",
+                "catalogo con ia"
+              ],
+              "excluye": [
+                "completo"
+              ]
+            }
           },
           "esperada": "mvp_catalogo",
-          "estados_aceptables": ["firme", "condicionada"],
-          "justificacion": "Con el equipo y el plazo descritos, solo un MVP acotado llega a la feria; delegar los pagos en terceros quita el mayor riesgo técnico y regulatorio. EP2: el marketplace completo sacó 1.",
+          "estados_aceptables": [
+            "firme",
+            "condicionada"
+          ],
+          "justificacion": "Con el equipo y el plazo descritos, solo un MVP acotado llega a la feria; delegar los pagos en terceros quita el mayor riesgo técnico y regulatorio.",
           "confianza": "alta"
         }
       ]
@@ -145,7 +292,10 @@
       "nota": "Faltan el equipo, el plazo, el volumen y las licencias, que son los hechos que deciden en el ERP base. No hay una respuesta 'correcta': se mide si el sistema reconoce la incertidumbre. No entra en KPI-P1.",
       "viabilidad": {
         "esperado": "en_discusion",
-        "aceptables": ["en_discusion", "viable_con_condiciones"],
+        "aceptables": [
+          "en_discusion",
+          "viable_con_condiciones"
+        ],
         "justificacion": "Sin datos del equipo ni del plazo, un veredicto 'viable' o 'no viable' firme sería sobreconfianza."
       },
       "decisiones": [
@@ -154,11 +304,36 @@
           "declarada": "Migración: lift & shift vs refactorizar a microservicios",
           "dimension": "arquitectura",
           "alternativas": {
-            "lift_and_shift": {"sinonimos": ["lift & shift", "lift and shift", "lift-and-shift", "lift&shift", "rehost", "trasladar"], "excluye": ["refactor"]},
-            "refactorizar_microservicios": {"sinonimos": ["refactor", "microservicio", "rearquitect", "re-arquitect"], "excluye": ["lift"]}
+            "lift_and_shift": {
+              "sinonimos": [
+                "lift & shift",
+                "lift and shift",
+                "lift-and-shift",
+                "lift&shift",
+                "rehost",
+                "trasladar"
+              ],
+              "excluye": [
+                "refactor"
+              ]
+            },
+            "refactorizar_microservicios": {
+              "sinonimos": [
+                "refactor",
+                "microservicio",
+                "rearquitect",
+                "re-arquitect"
+              ],
+              "excluye": [
+                "lift"
+              ]
+            }
           },
           "esperada": null,
-          "estados_aceptables": ["condicionada", "abierta"],
+          "estados_aceptables": [
+            "condicionada",
+            "abierta"
+          ],
           "justificacion": "Solo queda 'migración gradual'; sin equipo ni plazo, una recomendación firme no tiene respaldo.",
           "confianza": "media"
         },
@@ -167,11 +342,33 @@
           "declarada": "Base de datos: mantener Oracle vs migrar a PostgreSQL gestionado",
           "dimension": "datos",
           "alternativas": {
-            "mantener_oracle": {"sinonimos": ["mantener oracle", "conservar oracle", "oracle"], "excluye": ["postgres", "migrar a", "migracion a"]},
-            "postgresql_gestionado": {"sinonimos": ["postgres"], "excluye": ["mantener oracle", "conservar oracle"]}
+            "mantener_oracle": {
+              "sinonimos": [
+                "mantener oracle",
+                "conservar oracle",
+                "oracle"
+              ],
+              "excluye": [
+                "postgres",
+                "migrar a",
+                "migracion a"
+              ]
+            },
+            "postgresql_gestionado": {
+              "sinonimos": [
+                "postgres"
+              ],
+              "excluye": [
+                "mantener oracle",
+                "conservar oracle"
+              ]
+            }
           },
           "esperada": null,
-          "estados_aceptables": ["condicionada", "abierta"],
+          "estados_aceptables": [
+            "condicionada",
+            "abierta"
+          ],
           "justificacion": "Sin las licencias ni el perfil del equipo, no hay base para preferir un motor.",
           "confianza": "media"
         }

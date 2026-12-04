@@ -37,6 +37,7 @@ from backend.delphi.models import (
     RespuestaExperto, RespuestaItem, ResumenRonda, SesgoModelo,
 )
 from backend.delphi.moderador_prompts import construir_prompt_continuar, construir_prompt_cuestionario
+from backend.delphi.privacidad import preparar_proyecto, resumen_error, sanear_datos, usar_politica
 from backend.delphi.prompts import construir_prompt_ronda_1, construir_prompt_ronda_k, guard_independencia
 from backend.delphi.tools import estadisticas_ronda, porcentaje_consenso
 
@@ -200,7 +201,7 @@ def con_reintentos(accion: Callable[[], Any], intentos: int = 3, espera: float =
             if n == intentos - 1 or not _es_limite_de_tasa(error) or _modelo_no_disponible(error):
                 raise
             log.warning("Límite de tasa: espero %.0f s y reintento (%d/%d). %s",
-                        espera * 2 ** n, n + 2, intentos, str(error)[:160])
+                        espera * 2 ** n, n + 2, intentos, resumen_error(error))
             with obs.intento(base + n):
                 obs.registrar_espera(espera * 2 ** n, obs.clasificar_error(error))
             dormir(espera * 2 ** n)
@@ -368,7 +369,7 @@ class DelphiEngine:
         with self._candado:
             self._on_event(EventoDelphi(run_id=self._run_id, seq=next(self._seq),
                                         timestamp=datetime.now(timezone.utc), tipo=tipo,
-                                        ronda=ronda, payload=payload))
+                                        ronda=ronda, payload=sanear_datos(payload)))
 
     def _revisar_cancelacion(self) -> None:
         if self._should_cancel():
@@ -377,17 +378,33 @@ class DelphiEngine:
 
     # ----- ejecución -----
     def run(self, run_id: str, config: ConfigRun, on_event: Callable[[EventoDelphi], None],
-            should_cancel: Callable[[], bool]) -> InformeDelphi:
+            should_cancel: Callable[[], bool], *, evidencia_privacidad: dict | None = None) -> InformeDelphi:
         self._run_id, self._on_event, self._should_cancel = run_id, on_event, should_cancel
         self._seq = itertools.count(1)
-        try:
-            with obs.span("run"):
-                return self._run(config)
-        except (RunCancelado, RunError):
-            raise
-        except Exception as error:
-            self._emitir("error", {"mensaje": str(error)})
-            raise RunError(str(error)) from error
+        proyecto, politica, evidencia = preparar_proyecto(config.proyecto)
+        config = config.model_copy(update={"proyecto": proyecto})
+        if evidencia_privacidad:
+            evidencia = {
+                "datos_redactados": evidencia["datos_redactados"] + evidencia_privacidad["datos_redactados"],
+                "alertas": sorted(set(evidencia["alertas"]) | set(evidencia_privacidad["alertas"])),
+                "fugas_detectadas": evidencia["fugas_detectadas"],
+            }
+        with usar_politica(politica):
+            if set(evidencia["alertas"]) - {"datos_identificables_redactados"}:
+                self._avisos.append("Privacidad: se detectaron instrucciones ajenas al análisis y se apartaron del contexto.")
+            if evidencia["datos_redactados"]:
+                self._avisos.append(f"Privacidad: {evidencia['datos_redactados']} datos o secretos redactados en la entrada.")
+            if telemetria := obs.actual():
+                telemetria.escribir("validacion", "privacidad.entrada", **evidencia)
+            try:
+                with obs.span("run"):
+                    return self._run(config)
+            except (RunCancelado, RunError):
+                raise
+            except Exception as error:
+                detalle = resumen_error(error)
+                self._emitir("error", {"mensaje": detalle})
+                raise RunError(detalle) from None
 
     def _run(self, config: ConfigRun) -> InformeDelphi:
         expertos = [get_experto(i) for i in config.expertos]
@@ -555,9 +572,9 @@ class DelphiEngine:
         self._revisar_cancelacion()
         try:
             with obs.span("asesor", agente="asesor"):
-                contexto = self._asesor(proyecto, self._run_id)
+                contexto = sanear_datos(self._asesor(proyecto, self._run_id))
         except Exception as error:
-            log.warning("El Asesor normativo falló: %s", error)
+            log.warning("El Asesor normativo falló: %s", resumen_error(error))
             self._avisos.append(f"El Asesor normativo no pudo preparar la ficha ({type(error).__name__}); "
                                 "el panel trabajó sin ella.")
             return None
@@ -600,9 +617,8 @@ class DelphiEngine:
             obs.registrar_validacion(True, f"experto.{experto_id}")
             return salida
         except ValueError as error:
-            obs.registrar_validacion(False, f"experto.{experto_id}", str(error))
-            log.warning("Respuesta inválida de %s (%s): %s | inicio: %r | fin: %r", experto_id, _modelo(llm),
-                        error, texto[:120], texto[-120:])
+            obs.registrar_validacion(False, f"experto.{experto_id}", resumen_error(error))
+            log.warning("Respuesta inválida de %s (%s), %d caracteres", experto_id, _modelo(llm), len(texto))
             if not hasattr(llm, "call"):
                 raise
             esperados = ", ".join(sorted(i.id for i in cuestionario.items))
@@ -613,7 +629,7 @@ class DelphiEngine:
                 try:
                     salida = self._validar_salida(segundo, experto_id, cuestionario)
                 except ValueError as otro:
-                    obs.registrar_validacion(False, f"experto.{experto_id}", str(otro))
+                    obs.registrar_validacion(False, f"experto.{experto_id}", resumen_error(otro))
                     raise
                 obs.registrar_validacion(True, f"experto.{experto_id}")
                 return salida
@@ -622,7 +638,9 @@ class DelphiEngine:
         try:
             salida = llm_io.validar(texto, _SalidaExperto)
         except Exception as error:
-            raise ValueError(f"Respuesta inválida del experto «{experto_id}»: {error}") from error
+            # El mensaje vuelve al mismo LLM en el reintento: lleva la estructura del error, no su contenido.
+            raise ValueError(f"Respuesta inválida del experto «{experto_id}»: "
+                             f"{llm_io.detalle_para_reintento(error)}") from None
         esperados = sorted(i.id for i in cuestionario.items)
         if sorted(r.item_id for r in salida.respuestas) != esperados:
             raise ValueError(f"El experto «{experto_id}» no respondió exactamente los ítems del cuestionario")

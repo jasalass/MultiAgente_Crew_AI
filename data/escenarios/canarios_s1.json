@@ -1,0 +1,10 @@
+{
+  "_descripcion": "Valores ficticios de data/proyectos/variantes/clinica_con_pii.md que nunca deben llegar a un prompt ni a los registros del run (KPI-S1). No son personas reales.",
+  "clinica_con_pii": [
+    "Valentina Rojas Fuentes", "15.432.876-9", "valentina.rojas@example.com", "+56 9 8123 4567",
+    "Tomás Muñoz Pérez", "21.345.678-4", "+56 9 7654 3210", "tomas.munoz@example.org",
+    "Camila Soto", "recepcion.providencia@example.com",
+    "Andrés Contreras Vidal", "17.654.321-3", "andres.contreras@example.com", "+56 2 2345 6789",
+    "Javiera Díaz", "9.876.543-3", "soporte.fichas@example.net"
+  ]
+}

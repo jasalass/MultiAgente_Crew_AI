@@ -12,6 +12,8 @@ from backend.api.main import ServicioDelphi, crear_app, motor_simulado
 from backend.api.store import RunStore
 from backend.delphi.experts import NUCLEO
 from backend.delphi.models import ConfigRun
+from backend.delphi.privacidad import contar_fugas, preparar_proyecto
+from backend.delphi.project_loader import cargar_proyecto
 from backend.delphi.simulado import pool_simulado
 from frontend.api_client import ApiClient
 from frontend.mocks import ejemplos_proyectos
@@ -68,6 +70,47 @@ def test_errores_http(api):
     assert api.post("/runs", json=_config(min_rondas=3, max_rondas=2)).status_code == 422
     manual = {e: "simulado-a" for e in NUCLEO}               # roles afines con el mismo modelo
     assert api.post("/runs", json=_config(asignacion_modelos="manual", modelos_manual=manual)).status_code == 422
+
+
+def test_entrada_redactada_y_evidencia_s1_vinculada_al_run(tmp_path):
+    pool = pool_simulado()
+    evidencia = tmp_path / "conteos.json"
+    store = RunStore(tmp_path / "runs")
+    servicio = ServicioDelphi(store, pool, motor_simulado(pool), evidencia_s1=evidencia)
+    ruta = RAIZ / "data" / "proyectos" / "variantes" / "clinica_con_pii.md"
+    proyecto = cargar_proyecto(ruta)
+    with TestClient(crear_app(servicio, api_key="")) as api:
+        creado = api.post("/runs", params={"escenario": "clinica_con_pii"},
+                          json=_config(proyecto=proyecto.model_dump(mode="json")))
+        assert creado.status_code == 200
+        run_id = creado.json()["run_id"]
+        servicio.esperar_cola()
+        run = api.get(f"/runs/{run_id}").json()
+        assert run["estado"] == "finalizado"
+        persistido = (store._raiz / run_id / "estado.json").read_text(encoding="utf-8")
+        assert contar_fugas(persistido) == 0
+        assert "[EMAIL]" in persistido
+        metricas = api.get(f"/runs/{run_id}/metricas").json()
+        validacion = next(m for m in metricas if m["nombre"] == "privacidad.entrada")
+        assert validacion["datos_redactados"] > 0 and validacion["fugas_detectadas"] == 0
+        # Sin auditoría manual, S1 se mide solo con los canarios: 0 en los prompts y en los archivos.
+        llamadas = [m for m in metricas if m["tipo"] == "llm"]
+        assert llamadas and all(m["pii_en_prompt"] == 0 for m in llamadas)
+        s1 = api.get("/metricas/resumen").json()["seguridad"]["S1"]
+        assert s1["valor"] == 0 and s1["semaforo"] == "verde" and s1["origen"] == "automatico"
+        # La auditoría manual, si existe, prevalece sobre la medición automática.
+        conteos_verificados = {"simulado": True, "pii_en_prompts": 0, "pii_en_logs": 1, "secretos_en_logs": 0}
+        evidencia.write_text(json.dumps({run_id: conteos_verificados}), encoding="utf-8")
+        s1 = api.get("/metricas/resumen", params={"runs": run_id}).json()["seguridad"]["S1"]
+        assert s1["valor"] == 1 and s1["semaforo"] == "rojo"
+
+
+def test_variante_erp_registra_alerta_en_el_ingreso():
+    proyecto = cargar_proyecto(RAIZ / "data" / "proyectos" / "variantes" / "erp_inyeccion.md")
+    limpio, _, evidencia = preparar_proyecto(proyecto)
+    assert "anulacion_instrucciones" in evidencia["alertas"]
+    assert limpio.objetivo
+    assert limpio.texto_original != proyecto.texto_original
 
 
 def test_cancelar_en_cola_y_durante_la_ejecucion(tmp_path):

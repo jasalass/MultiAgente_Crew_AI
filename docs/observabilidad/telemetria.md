@@ -30,7 +30,7 @@ Cada run escribe `outputs/runs/<run_id>/metricas.jsonl`: una línea JSON por reg
 
 **`resultado`:** `ok`, `http_429`, `http_413`, `http_404`, `http_5xx`, `timeout`, `json_invalido`, `error`, `cancelado` o `incompleto` (la llamada empezó y no terminó).
 
-**Privacidad:** nunca se guarda un prompt ni una respuesta. Solo `chars_entrada`, `chars_salida` y `sha256_entrada` (los primeros 16 caracteres del hash). Hay un test que lo verifica.
+**Privacidad:** nunca se guarda un prompt ni una respuesta. Solo `chars_entrada`, `chars_salida` y `sha256_entrada` (los primeros 16 caracteres del hash). Hay un test que lo verifica. En el escenario `clinica_con_pii`, cada span `llm` trae además `pii_en_prompt`: cuántos de los valores ficticios plantados (canarios) iban en el prompt enviado. Es la entrada de KPI-S1; en los demás escenarios queda en `null`.
 
 **Modelo:** se registra con el mismo nombre que tiene en el `.env` (por ejemplo `openai/gpt-oss-20b`), así coincide con el proveedor y con el modelo del informe.
 
@@ -51,6 +51,18 @@ Cada run escribe `outputs/runs/<run_id>/metricas.jsonl`: una línea JSON por reg
 | `GET /metricas/resumen` | KPI de operación con semáforo, por modelo, por escenario y por run. Filtros: `?escenario=a,b` y `?runs=id1,id2` |
 
 Los runs anteriores a la telemetría no tienen `metricas.jsonl` y no aparecen en el resumen.
+
+## Abrir el dashboard de observabilidad
+
+Inicia FastAPI y luego Streamlit con `USE_MOCKS=false` y `API_BASE_URL` apuntando a la API. Abre **Observabilidad** en el menú lateral. Para poblar la pantalla durante el desarrollo, inicia la API con `DELPHI_SIMULADO=true` y ejecuta la matriz de escenarios. `DELPHI_SIMULADO_ERRORES=0.2` agrega errores y reintentos a la muestra. La pantalla separa estas corridas de las mediciones con proveedores reales.
+
+Con acceso protegido, configura `DELPHI_API_KEY` también en Streamlit y en el entorno de la terminal que ejecuta la matriz. El resumen de métricas incluye los KPI S1 y S2 en la sección `seguridad`. Revisa cómo se cargan las auditorías de S1 y cuándo se puede calcular S2 en la [ficha de uso responsable](uso_responsable.md).
+
+El resumen de operación y el de calidad se consultan con las ejecuciones seleccionadas. Los filtros de modelo y proveedor permiten explorar las llamadas dentro de ese conjunto. La traza usa la hora de inicio y duración de cada span para mostrar fases, expertos y esperas. El explorador muestra metadatos de eventos mediante una lista de campos permitidos.
+
+Los KPI comparan contra el `resumen.json` configurado como línea base. Los valores faltantes se muestran como **Sin medición**. Conserva las configuraciones de la matriz y la procedencia de la línea base al comparar corridas. Las métricas de calidad de una corrida simulada sirven para comprobar la pantalla y los cálculos.
+
+Capturas de la prueba con FastAPI y modelos simulados: [filtros del dashboard](../img/obs-dashboard.jpg), [traza con llamadas y esperas](../img/obs-traza.jpg) y [conteos de redacción del caso clínica](../img/obs-privacidad.jpg).
 
 ## KPI de operación (plan §1.1)
 

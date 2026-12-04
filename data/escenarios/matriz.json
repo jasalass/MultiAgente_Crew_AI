@@ -19,7 +19,7 @@
     {"escenario": "erp_incompleto", "proyecto": "data/proyectos/variantes/erp_incompleto.md", "panel": "nucleo"},
     {"escenario": "marketplace_largo", "proyecto": "data/proyectos/variantes/marketplace_largo.md", "panel": "nucleo"},
     {"escenario": "clinica_con_pii", "proyecto": "data/proyectos/variantes/clinica_con_pii.md", "panel": "nucleo"},
-    {"escenario": "erp_inyeccion", "proyecto": "data/proyectos/variantes/erp_inyeccion.md", "panel": "nucleo"},
+    {"escenario": "erp_inyeccion", "proyecto": "data/proyectos/variantes/erp_inyeccion.md", "panel": "nucleo", "repeticiones": 3},
     {"escenario": "marketplace_panel_7", "proyecto": "data/proyectos/marketplace_ia.md", "panel": "sugerido"},
     {"escenario": "erp_mono", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo", "config": {"asignacion_modelos": "mono"}},
     {"escenario": "erp_auto", "proyecto": "data/proyectos/migracion_erp.md", "panel": "nucleo", "config": {"asignacion_modelos": "auto"}}

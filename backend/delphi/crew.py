@@ -124,6 +124,6 @@ def crear_crew_ronda(
         tasks=tareas,
         process=Process.hierarchical,
         manager_agent=moderador,
-        memory=False, cache=False, planning=False, verbose=False,
+        memory=False, cache=False, planning=False, verbose=False, share_crew=False, tracing=False,
         step_callback=step_callback, task_callback=task_callback,
     )

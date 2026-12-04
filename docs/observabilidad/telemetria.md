@@ -32,6 +32,8 @@ Cada run escribe `outputs/runs/<run_id>/metricas.jsonl`: una línea JSON por reg
 
 **Privacidad:** nunca se guarda un prompt ni una respuesta. Solo `chars_entrada`, `chars_salida` y `sha256_entrada` (los primeros 16 caracteres del hash). Hay un test que lo verifica.
 
+**Modelo:** se registra con el mismo nombre que tiene en el `.env` (por ejemplo `openai/gpt-oss-20b`), así coincide con el proveedor y con el modelo del informe.
+
 **Tokens:** salen del `usage` que informa el proveedor. Si no lo informa, se estiman con 4 caracteres por token y `tokens_estimados` queda en `true`. En modo simulado siempre son estimados.
 
 ### Cómo se capturan
@@ -60,7 +62,7 @@ Los calcula [`backend/delphi/kpi_operacion.py`](../../backend/delphi/kpi_operaci
 | E2 | runs `finalizado` / runs lanzados (sin los cancelados) × 100 | ≥ 95 % | ≥ 95 / ≥ 80 / < 80 |
 | L1 | p95 de `latencia_ms` de las llamadas `experto.*` exitosas, **por modelo**; el semáforo usa el peor modelo | ≤ 30 s | ≤ 30 / ≤ 60 / > 60 |
 | L2 | media de `run_finalizado − run_iniciado` (de `eventos.jsonl`), en minutos | ≤ 6 min | ≤ 6 / ≤ 10 / > 10 |
-| L3 | Σ `espera_backoff_ms` / Σ duración de los runs × 100 | ≤ 10 % | ≤ 10 / ≤ 25 / > 25 |
+| L3 | tiempo de reloj con al menos una espera en curso (unión de los intervalos de espera, porque los expertos esperan en paralelo) / Σ duración de los runs × 100. La suma simple va en `espera_acumulada_s` | ≤ 10 % | ≤ 10 / ≤ 25 / > 25 |
 | R1 | media de tokens (entrada + salida) por run terminado; el semáforo compara con la línea base | −20 % | ≤ −20 % / < 0 % / ≥ 0 % |
 | R2 | media de llamadas `llm` por run terminado | ≤ 50 | ≤ 50 / ≤ 65 / > 65 |
 | R3 | máximo de `rss_mb` | ≤ 1024 MB | ≤ 1024 / ≤ 2048 / > 2048 |
@@ -72,6 +74,7 @@ Cada KPI trae `valor`, `semaforo`, `linea_base` y extras: `L1.por_modelo`, `L2.m
 - `fases_s`: duración de cada fase.
 - `experto_mas_lento` por ronda: es el que fija la duración de la ronda cuando los expertos van en paralelo.
 - `errores_por_tipo` y `cambios_modelo`.
+- `meta.recortar_ronda_k`: si el run usó el recorte de la ronda k (la línea base se mide sin él).
 - `json_valido_primer_intento_pct`: el insumo de KPI-P2 de Pamela.
 - `tpm_pico`: pico de tokens por minuto por modelo (R4).
 - `costo_usd`: costo equivalente.
@@ -84,7 +87,7 @@ Cada KPI trae `valor`, `semaforo`, `linea_base` y extras: `L1.por_modelo`, `L2.m
   {"openai/gpt-oss-20b": {"tpm": 8000, "usd_millon_entrada": 0.0, "usd_millon_salida": 0.0}}
   ```
 
-- `outputs/observabilidad/linea_base.json` (o `DELPHI_LINEA_BASE`): un `resumen.json` de la corrida de S14. Con él, cada KPI muestra su línea base y R1 calcula su cambio.
+- `outputs/observabilidad/linea_base.json` (o `DELPHI_LINEA_BASE`): un `resumen.json` de la corrida de S14, con los KPI de operación y, en la clave `calidad`, los de calidad. Con él, cada KPI muestra su línea base y R1 calcula su cambio.
 
 ## Correr los escenarios
 
@@ -98,7 +101,7 @@ La matriz está en [`data/escenarios/matriz.json`](../../data/escenarios/matriz.
 .venv\Scripts\python.exe -m scripts.correr_escenarios --salida outputs/observabilidad/s14 --guardar-linea-base
 ```
 
-El script escribe en `--salida` los archivos `resumen.json`, `resumen.md` (la tabla para el informe), `kpi.csv`, `modelos.csv`, `escenarios.csv`, `runs.csv` y `ejecuciones.json`. Si hay runs simulados, lo advierte en la consola y en `resumen.md`.
+El script escribe en `--salida` los archivos `resumen.json` (operación y calidad), `resumen.md` (las tablas para el informe), `kpi.csv`, `modelos.csv`, `escenarios.csv`, `runs.csv` y `ejecuciones.json`. Si hay runs simulados, lo advierte en la consola y en `resumen.md`.
 
 **Paralelismo (escenario `paralelo_1`):** `DELPHI_PARALELO` es del servidor. Para compararlo, reiniciar la API con `DELPHI_PARALELO=1`, correr el script con otra `--salida` y comparar ambos `resumen.json`.
 

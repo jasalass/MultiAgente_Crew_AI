@@ -139,7 +139,7 @@ def test_runs_fallidos_e_incompletos():
     error = run([llm(resultado="incompleto")], estado="error", run_id="x",
                 eventos=[{"tipo": "error", "payload": {"mensaje": "Timeout del proveedor"}}])
     [h] = at.detectar_runs_fallidos([error, run([llm()])])
-    assert "1 de 2" in h.titulo and "Timeout del proveedor" in h.evidencia[1]
+    assert "1 de 2" in h.titulo and any("Timeout del proveedor" in e for e in h.evidencia)
     [h] = at.detectar_llamadas_incompletas([error])
     assert h.runs == ["x"]
 

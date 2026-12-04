@@ -40,7 +40,7 @@ Los marcados con ★ van en la fila de semáforo del dashboard.
 
 | ID | KPI (específico) | Fórmula y fuente (medible) | Línea base | Meta al cierre de S16 | 🟢 / 🟡 / 🔴 | IE | Dueño |
 |----|------------------|----------------------------|------------|-----------------------|--------------|----|-------|
-| ★ **KPI-P1** | Acierto de las decisiones frente al gold | (alternativas recomendadas que coinciden con el gold + veredictos correctos) / ítems del gold × 100. Fuente: `informe.json` contra `gold.json` | S14 | ≥ 80 % en los 3 escenarios base | ≥ 80 % / 60–79 % / < 60 % | IE1 | Pamela |
+| ★ **KPI-P1** | Acierto de las decisiones frente al gold | (alternativas recomendadas que coinciden con el gold + veredictos correctos) / ítems del gold × 100. Fuente: `informe.json` contra `gold.json` | S14 | ≥ 80 % en los 3 proyectos base (escenarios `*_base` y sus `*_repeticion`; no cuentan los que cambian la configuración, como `erp_mono`) | ≥ 80 % / 60–79 % / < 60 % | IE1 | Pamela |
 | **KPI-P2** | Salidas válidas al primer intento | respuestas de experto con JSON válido en `intento = 1` / respuestas de experto × 100. Fuente: `metricas.jsonl` | S14 | ≥ 95 % | ≥ 95 % / 85–94 % / < 85 % | IE1 | Pamela |
 | **KPI-P3** | Precisión de las citas del Asesor | citas verificadas / citas totales × 100. Fuente: `asesor.verificar_ficha` | EP2: 3 citas sin respaldo en el marketplace | ≥ 90 % y ninguna cita sin respaldo sin su aviso | ≥ 90 % / 75–89 % / < 75 % | IE1, IE8 | Pamela |
 | ★ **KPI-C1** | Reproducibilidad | decisiones con la misma alternativa en las 3 repeticiones / decisiones × 100. Fuente: escenarios `*_repeticion` | S14 | ≥ 80 % | ≥ 80 % / 60–79 % / < 60 % | IE1 | Pamela |

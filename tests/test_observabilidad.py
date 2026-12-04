@@ -131,6 +131,9 @@ def test_el_muestreo_de_recursos_escribe_cpu_y_ram(tmp_path):
 @pytest.mark.parametrize("mensaje, resultado", [
     ("Error code: 429 - Rate limit reached", "http_429"),
     ("Request too large for model", "http_413"),
+    # el 413 de Groq trae code "rate_limit_exceeded": no debe confundirse con un 429
+    ("Error code: 413 - {'error': {'message': 'Request too large for model `openai/gpt-oss-20b` ... tokens per "
+     "minute (TPM): Limit 8000, Requested 9120', 'type': 'tokens', 'code': 'rate_limit_exceeded'}}", "http_413"),
     ("Error code: 404 - model not found", "http_404"),
     ("Error code: 503 - overloaded", "http_5xx"),
     ("Request timed out", "timeout"),
@@ -139,6 +142,14 @@ def test_el_muestreo_de_recursos_escribe_cpu_y_ram(tmp_path):
 def test_clasificar_error(mensaje, resultado):
     assert obs.clasificar_error(RuntimeError(mensaje)) == resultado
     assert obs.clasificar_error(ValueError("Respuesta inválida")) == "json_invalido"
+
+
+def test_el_modelo_se_registra_con_el_nombre_del_env(tmp_path):
+    tel = obs.Telemetria(tmp_path / "m.jsonl", "r", proveedores={"openai/gpt-oss-20b": "Groq", "gemini-2.5-flash": "Google"})
+    assert tel.modelo("openai/gpt-oss-20b") == "openai/gpt-oss-20b"         # GPT-OSS conserva su prefijo
+    assert tel.modelo("openai/gemini-2.5-flash") == "gemini-2.5-flash"      # el prefijo de protocolo se quita
+    assert tel.modelo("gemini-2.5-flash") == "gemini-2.5-flash"
+    assert obs.Telemetria(tmp_path / "x.jsonl", "r").modelo("openai/otro") == "otro"
 
 
 def test_nombre_de_la_llamada_segun_agente_y_rol():
@@ -201,12 +212,15 @@ def servidor_openai():
 
 def test_el_bus_de_crewai_registra_latencia_tokens_y_fallas(tmp_path, servidor_openai):
     from crewai import LLM
-    tel = obs.Telemetria(tmp_path / "m.jsonl", "r", proveedores={"modelo-sano": "Local"}, muestreo_s=60)
+    tel = obs.Telemetria(tmp_path / "m.jsonl", "r", muestreo_s=60,
+                         proveedores={"modelo-sano": "Local", "openai/gpt-oss-20b": "Groq"})
     sano = LLM(model="openai/modelo-sano", api_key="no-se-usa", base_url=servidor_openai, max_retries=0)
+    gpt_oss = LLM(model="openai/openai/gpt-oss-20b", api_key="no-se-usa", base_url=servidor_openai, max_retries=0)
     caido = LLM(model="openai/modelo-caido", api_key="no-se-usa", base_url=servidor_openai, max_retries=0)
     with tel.activa():
         with obs.span("decision_moderador", agente="moderador.continuar") as padre:
             assert "continuar" in str(sano.call("¿Seguimos?"))
+            gpt_oss.call("¿Seguimos?")
             with pytest.raises(Exception):
                 caido.call("¿Seguimos?")
     llm = [r for r in _leer(tel.ruta) if r["tipo"] == "llm"]
@@ -215,6 +229,8 @@ def test_el_bus_de_crewai_registra_latencia_tokens_y_fallas(tmp_path, servidor_o
     assert (ok["tokens_entrada"], ok["tokens_salida"], ok["tokens_estimados"]) == (11, 7, False)
     assert ok["padre"] == padre and ok["latencia_ms"] is not None and ok["latencia_ms"] >= 0
     assert next(r for r in llm if r["modelo"] == "modelo-caido")["resultado"] == "http_404"
+    assert next(r for r in llm if "gpt-oss" in r["modelo"])["proveedor"] == "Groq"
+    assert {r["modelo"] for r in llm} == {"modelo-sano", "openai/gpt-oss-20b", "modelo-caido"}
 
 
 # ----- KPI de operación ------------------------------------------------------------------
@@ -281,6 +297,18 @@ def test_resumen_global_con_semaforos_y_linea_base():
     assert g["por_escenario"][0]["runs"] == 3 and g["por_escenario"][0]["finalizados"] == 1
 
 
+def test_l3_no_suma_las_esperas_en_paralelo():
+    # 5 expertos esperan 60 s a la vez y uno más espera 30 s después: 90 s de reloj, no 330 s
+    registros = [_r("espera", "backoff", espera_backoff_ms=60_000, inicio="2026-12-01T10:00:10Z") for _ in range(5)]
+    registros.append(_r("espera", "backoff", espera_backoff_ms=30_000, inicio="2026-12-01T10:01:30Z"))
+    eventos = [{"tipo": "run_iniciado", "timestamp": "2026-12-01T10:00:00Z"},
+               {"tipo": "run_finalizado", "timestamp": "2026-12-01T10:03:00Z"}]
+    run = kpi.resumen_run(registros, eventos, {"run_id": "r1", "estado": "finalizado"})
+    assert (run["backoff_s"], run["espera_acumulada_s"]) == (90.0, 330.0)
+    assert kpi.resumen_global([run], {"r1": registros})["kpi"]["L3"]["valor"] == 50.0
+    assert kpi.tiempo_en_espera_s([_r("espera", "b", espera_backoff_ms=5000)]) == (5.0, 5.0)   # sin hora
+
+
 def test_semaforos_y_percentil():
     assert [kpi.semaforo("E1", v) for v in (5, 6, 15, 16)] == ["verde", "ambar", "ambar", "rojo"]
     assert [kpi.semaforo("E2", v) for v in (95, 80, 79)] == ["verde", "ambar", "rojo"]
@@ -313,6 +341,7 @@ def test_endpoints_de_metricas_con_el_motor_simulado(servicio):
         tipos = {r["tipo"] for r in registros}
         assert {"meta", "fase", "llm", "validacion"} <= tipos
         assert registros[0]["meta"]["simulado"] is True and registros[0]["escenario"] == "clinica_base"
+        assert registros[0]["meta"]["recortar_ronda_k"] is False
         nombres = {r["nombre"] for r in registros if r["tipo"] == "fase"}
         assert {"run", "cuestionario", "ronda_1", "ronda_2", "agregacion", "informe", "delegacion.cloud"} <= nombres
         llm = api.get(f"/runs/{base}/metricas", params={"tipo": "llm"}).json()
@@ -366,10 +395,50 @@ def test_script_de_escenarios_corre_omite_y_consolida(servicio, tmp_path):
     for archivo in ("resumen.json", "resumen.md", "kpi.csv", "modelos.csv", "escenarios.csv", "runs.csv", "ejecuciones.json"):
         assert (salida / archivo).exists()
     md = (salida / "resumen.md").read_text(encoding="utf-8")
-    assert "DATOS SIMULADOS" in md and "KPI-L2" in md
+    assert "DATOS SIMULADOS" in md and "KPI-L2" in md and "KPI de calidad" in md and "KPI-P1" in md
+    assert set(resumen["calidad"]["kpi"]) == {"P1", "P2", "P3", "C1", "C2"} and resumen["calidad"]["runs_analizados"] >= 2
+    assert "calidad" in (salida / "kpi.csv").read_text(encoding="utf-8")
     destino = tmp_path / "linea_base.json"
     assert ce.guardar_linea_base(salida, destino) == destino
+    assert "P1" in json.loads(destino.read_text(encoding="utf-8"))["calidad"]["kpi"]   # lo que lee /metricas/calidad
     with pytest.raises(FileExistsError):
         ce.guardar_linea_base(salida, destino)
     with pytest.raises(ValueError):
         ce.seleccionar(matriz, ["no_existe"])
+
+
+# ----- intentos tras un cambio de modelo (KPI-P2) ------------------------------------------
+
+def test_tras_un_cambio_de_modelo_la_respuesta_de_respaldo_no_es_primer_intento(tmp_path):
+    from types import SimpleNamespace
+
+    from backend.delphi.engine import DelphiEngine
+    from backend.delphi.models import ConfigRun
+    from backend.delphi.simulado import BASE, crear_simulacion
+
+    valido = json.dumps({"respuestas": [{"item_id": i, "puntaje": v, "justificacion": "Razonable."}
+                                        for i, v in BASE.items()], "riesgos_detectados": ["Plazo ajustado"]})
+    malo = SimpleNamespace(model="modelo-malo", call=lambda prompt: "no es JSON")
+    bueno = SimpleNamespace(model="modelo-bueno", call=lambda prompt: valido)
+    llms = {"cloud": malo}
+    _, moderador = crear_simulacion()
+
+    def ejecutar(moderador_llm, expertos, llms_ronda, prompts, al_responder=None, **_):
+        salida = {e["id"]: (valido if llms_ronda[e["id"]] is not malo else "no es JSON") for e in expertos}
+        for e in expertos:
+            al_responder(e["id"], salida[e["id"]])
+        return salida
+
+    motor = DelphiEngine(lambda i: llms.get(i, bueno), ejecutar, moderador,
+                         modelo_alternativo=lambda i, caido=False: bueno)
+    config = ConfigRun(proyecto=ejemplos_proyectos()[0], expertos=list(NUCLEO), min_rondas=2, max_rondas=2)
+    tel = obs.Telemetria(tmp_path / "m.jsonl", "r", muestreo_s=60)
+    with tel.activa():
+        motor.run("r", config, lambda e: None, lambda: False)
+
+    validaciones = [(r["ronda"], r["intento"], r["resultado"]) for r in _leer(tel.ruta)
+                    if r["tipo"] == "validacion" and r["nombre"] == "experto.cloud"]
+    # ronda 1: el modelo malo falla al primer intento y en su reintento; el de respaldo responde en el 3.º
+    assert validaciones == [(1, 1, "json_invalido"), (1, 2, "json_invalido"), (1, 3, "ok"), (2, 1, "ok")]
+    resumen = kpi.resumen_run(_leer(tel.ruta))
+    assert resumen["json_valido_primer_intento_pct"] == 90.0          # 9 de 10 primeras respuestas válidas

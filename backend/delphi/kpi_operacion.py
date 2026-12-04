@@ -131,6 +131,34 @@ def tpm_pico(registros: list[dict]) -> dict[str, int]:
     return picos
 
 
+def tiempo_en_espera_s(registros: list[dict]) -> tuple[float, float]:
+    """(tiempo de reloj con al menos una espera en curso, suma de todas las esperas), en segundos.
+
+    Con los expertos en paralelo varias esperas ocurren a la vez: sumarlas puede superar la duración
+    del run. KPI-L3 usa la unión de los intervalos; la suma se informa aparte.
+    """
+    intervalos, suma, sin_hora = [], 0.0, 0.0
+    for r in registros:
+        if r.get("tipo") != "espera":
+            continue
+        segundos = (r.get("espera_backoff_ms") or 0) / 1000
+        suma += segundos
+        inicio = _fecha(r.get("inicio"))
+        if inicio is None:                       # sin hora no se puede solapar: cuenta entera
+            sin_hora += segundos
+        else:
+            intervalos.append((inicio.timestamp(), inicio.timestamp() + segundos))
+    union, fin_actual = sin_hora, None
+    for inicio, fin in sorted(intervalos):
+        if fin_actual is None or inicio > fin_actual:
+            union += fin - inicio
+            fin_actual = fin
+        elif fin > fin_actual:
+            union += fin - fin_actual
+            fin_actual = fin
+    return union, suma
+
+
 def duracion_s(eventos: list[dict]) -> float | None:
     """De run_iniciado a run_finalizado, según eventos.jsonl. None si el run no terminó bien."""
     inicio = next((_fecha(e.get("timestamp")) for e in eventos if e.get("tipo") == "run_iniciado"), None)
@@ -162,7 +190,7 @@ def resumen_run(registros: list[dict], eventos: list[dict] | None = None, estado
     expertos_ok = [r["latencia_ms"] / 1000 for r in llm
                    if str(r.get("nombre", "")).startswith("experto.") and not _es_error(r) and r.get("latencia_ms") is not None]
     duracion = duracion_s(eventos)
-    backoff_s = sum(r.get("espera_backoff_ms") or 0 for r in registros if r.get("tipo") == "espera") / 1000
+    backoff_s, espera_acumulada_s = tiempo_en_espera_s(registros)
     rss = [r["rss_mb"] for r in registros if r.get("rss_mb") is not None]
     cpu = [r["cpu_pct"] for r in registros if r.get("tipo") == "recurso" and r.get("cpu_pct") is not None]
     validaciones = [r for r in registros if r.get("tipo") == "validacion" and str(r.get("nombre", "")).startswith("experto.")]
@@ -189,7 +217,8 @@ def resumen_run(registros: list[dict], eventos: list[dict] | None = None, estado
         "tokens_salida": sum(int(r.get("tokens_salida") or 0) for r in llm),
         "tokens_estimados": any(r.get("tokens_estimados") for r in llm),
         "duracion_s": _redondear(duracion, 1),
-        "backoff_s": round(backoff_s, 1),
+        "backoff_s": round(backoff_s, 1),                       # unión de las esperas (KPI-L3)
+        "espera_acumulada_s": round(espera_acumulada_s, 1),     # suma de las esperas de todos los hilos
         "fases_s": fases,
         "experto_mas_lento": experto_mas_lento(registros),
         "latencia_experto_s": {"p50": _redondear(percentil(expertos_ok, 50)), "p95": _redondear(percentil(expertos_ok, 95)),

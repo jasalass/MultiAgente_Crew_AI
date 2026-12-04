@@ -186,11 +186,13 @@ def test_resumen_calidad_kpi_y_semaforo():
             _run("r3", "clinica_repeticion", clinica(arq=micro)),
             _run("p1", "clinica_parafraseado", clinica(caso="clinica_parafraseado")),
             _run("pii", "clinica_con_pii", clinica(caso="clinica_con_pii", arq=micro, veredicto="no_viable")),
+            _run("mono", "erp_mono", clinica(arq=micro)),       # otra configuración: no cuenta en P1
             _run("sim", "clinica_base", clinica(arq=micro), proveedor="simulado")]
     r = m.resumen_calidad(runs, REF, linea_base={"kpi": {"P1": {"valor": 70.0}}})
     k = r["kpi"]
-    assert r["runs_analizados"] == 6 and r["runs_simulados_excluidos"] == 1 and not r["simulado"]
-    # P1 solo con proyectos canónicos: base (3/3) + repeticiones (3/3, 3/3, 2/3); la variante con PII no entra
+    assert r["runs_analizados"] == 7 and r["runs_simulados_excluidos"] == 1 and not r["simulado"]
+    # P1 solo con proyectos canónicos: base (3/3) + repeticiones (3/3, 3/3, 2/3); no entran la variante
+    # con PII ni el run de otra configuración (erp_mono)
     assert (k["P1"]["valor"], k["P1"]["semaforo"], k["P1"]["linea_base"], k["P1"]["runs"]) == (91.7, "verde", 70.0, 4)
     assert (k["C1"]["valor"], k["C1"]["semaforo"]) == (50.0, "rojo")
     assert (k["C2"]["valor"], k["C2"]["semaforo"]) == (100.0, "verde")
@@ -199,6 +201,7 @@ def test_resumen_calidad_kpi_y_semaforo():
     assert pii["pct"] == pytest.approx(33.3)
     con_sim = m.resumen_calidad(runs, REF, incluir_simulados=True)
     assert con_sim["simulado"] and con_sim["kpi"]["P1"]["runs"] == 5
+    assert m.cuenta_para_p1(None) and m.cuenta_para_p1("erp_repeticion") and not m.cuenta_para_p1("marketplace_panel_7")
 
 
 def test_semaforo_de_calidad():

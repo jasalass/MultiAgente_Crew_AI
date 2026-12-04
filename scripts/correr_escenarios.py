@@ -1,11 +1,13 @@
 """Corre la matriz de escenarios contra la API y consolida los KPI de operación (plan EP3 §5, Juan).
 
 Cada run se lanza con su etiqueta de escenario (POST /runs?escenario=...), se espera a que
-termine y al final se pide GET /metricas/resumen de esos runs. Escribe en ``--salida``:
+termine y al final se piden GET /metricas/resumen (operación) y GET /metricas/calidad (precisión
+y consistencia frente al gold) de esos runs. Escribe en ``--salida``:
 
-  resumen.json   KPI con semáforo, por modelo, por escenario y por run (lo que lee el dashboard)
-  resumen.md     tabla de KPI lista para el informe, con aviso si los datos son simulados
-  kpi.csv, modelos.csv, escenarios.csv, runs.csv
+  resumen.json   KPI de operación con semáforo, por modelo, por escenario y por run, y en la clave
+                 "calidad" los KPI de calidad (lo que lee el dashboard)
+  resumen.md     tablas de KPI listas para el informe, con aviso si los datos son simulados
+  kpi.csv (operación y calidad), modelos.csv, escenarios.csv, runs.csv
   ejecuciones.json  qué se lanzó, con qué configuración y cómo terminó
 
 Uso, con la API ya iniciada (en otra terminal):
@@ -15,7 +17,8 @@ Uso, con la API ya iniciada (en otra terminal):
     python -m scripts.correr_escenarios --salida outputs/observabilidad/s14 --guardar-linea-base
 
 ``--guardar-linea-base`` copia el resumen a outputs/observabilidad/linea_base.json: desde ahí la
-API compara cada KPI con la corrida de referencia (S14). No sobrescribe una línea base existente
+API compara cada KPI, de operación y de calidad, con la corrida de referencia (S14). La línea base
+se corre con DELPHI_RECORTAR_RONDA_K=false (queda registrado en el "meta" de cada run). No sobrescribe una línea base existente
 salvo con ``--forzar``. El paralelismo (DELPHI_PARALELO) es del servidor: para comparar 1 contra
 5, reiniciar la API con otro valor y correr el script de nuevo con otra ``--salida``.
 """
@@ -115,10 +118,18 @@ def correr(cliente: Any, entradas: list[dict[str, Any]], config_base: dict[str, 
 
 
 def consolidar(cliente: Any, ejecuciones: list[dict[str, Any]]) -> dict[str, Any]:
-    ids = [e["run_id"] for e in ejecuciones if e.get("run_id")]
+    """KPI de operación de los runs lanzados, con los de calidad en la clave "calidad".
+
+    Si la corrida es simulada, la calidad se calcula igual (para probar el flujo), pero el
+    resumen lo advierte: con LLM falsos no dice nada de los modelos.
+    """
+    ids = ",".join(e["run_id"] for e in ejecuciones if e.get("run_id"))
     if not ids:
         raise RuntimeError("No se ejecutó ningún escenario.")
-    return _ok(cliente.get("/metricas/resumen", params={"runs": ",".join(ids)}))
+    resumen = _ok(cliente.get("/metricas/resumen", params={"runs": ids}))
+    resumen["calidad"] = _ok(cliente.get("/metricas/calidad", params={
+        "runs": ids, "incluir_simulados": "true" if resumen.get("simulado") else "false"}))
+    return resumen
 
 
 def _csv(ruta: Path, filas: list[dict[str, Any]]) -> None:
@@ -148,6 +159,19 @@ def informe_md(resumen: dict[str, Any], ejecuciones: list[dict[str, Any]]) -> st
         extra = f" ({kpi['cambio_pct']:+.1f} %)" if clave == "R1" and kpi.get("cambio_pct") is not None else ""
         lineas.append(f"| {kpi['id']} | {kpi['nombre']} | {valor}{extra} | {METAS.get(clave, '')} | "
                       f"{EMOJI[kpi['semaforo']]} | {base} |")
+    calidad = resumen.get("calidad") or {}
+    if calidad:
+        lineas += ["", "## KPI de calidad", ""]
+        if calidad.get("gold_estado") != "validado":
+            lineas += [f"> Gold en estado **{calidad.get('gold_estado', 'desconocido')}**: falta validarlo entre los tres.", ""]
+        lineas += [f"Runs evaluados: {calidad.get('runs_analizados', 0)} (simulados excluidos: "
+                   f"{calidad.get('runs_simulados_excluidos', 0)}).", "",
+                   "| KPI | Indicador | Valor | Meta (S16) | Semáforo | Línea base |", "|---|---|---:|---|:---:|---:|"]
+        for kpi in (calidad.get("kpi") or {}).values():
+            valor = "—" if kpi["valor"] is None else kpi["valor"]
+            base = "—" if kpi.get("linea_base") is None else kpi["linea_base"]
+            lineas.append(f"| {kpi['id']} | {kpi['nombre']} | {valor} | {kpi.get('meta', '')} | "
+                          f"{EMOJI[kpi['semaforo']]} | {base} |")
     lineas += ["", "## Por modelo", "", "| Modelo | Proveedor | Llamadas | Errores c/100 | p50 (s) | p95 (s) | Tokens | TPM pico |",
                "|---|---|---:|---:|---:|---:|---:|---:|"]
     for m in resumen["por_modelo"]:
@@ -169,7 +193,10 @@ def guardar(resumen: dict[str, Any], ejecuciones: list[dict[str, Any]], salida: 
     (salida / "resumen.json").write_text(json.dumps(resumen, ensure_ascii=False, indent=2), encoding="utf-8")
     (salida / "ejecuciones.json").write_text(json.dumps(ejecuciones, ensure_ascii=False, indent=2), encoding="utf-8")
     (salida / "resumen.md").write_text(informe_md(resumen, ejecuciones), encoding="utf-8")
-    _csv(salida / "kpi.csv", [{"kpi": k, **v} for k, v in resumen["kpi"].items()])
+    filas = [{"grupo": "operacion", "kpi": k, **v} for k, v in resumen["kpi"].items()]
+    filas += [{"grupo": "calidad", "kpi": k, **{c: x for c, x in v.items() if c != "por_modelo"}}
+              for k, v in ((resumen.get("calidad") or {}).get("kpi") or {}).items()]
+    _csv(salida / "kpi.csv", filas)
     _csv(salida / "modelos.csv", resumen["por_modelo"] or [{"modelo": None}])
     _csv(salida / "escenarios.csv", resumen["por_escenario"] or [{"escenario": None}])
     _csv(salida / "runs.csv", [{k: v for k, v in r.items() if k not in ("meta", "fases_s", "experto_mas_lento", "tpm_pico")}
@@ -209,7 +236,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nResultados en {salida}")
     if resumen.get("simulado"):
         print("AVISO: hay runs SIMULADOS; no sirven para sacar conclusiones sobre los modelos.")
-    for clave, kpi in resumen["kpi"].items():
+    for kpi in [*resumen["kpi"].values(), *((resumen.get("calidad") or {}).get("kpi") or {}).values()]:
         print(f"  {kpi['id']:7} {EMOJI[kpi['semaforo']]} {kpi['nombre']}: {kpi['valor']}")
     if args.guardar_linea_base:
         print(f"Línea base guardada en {guardar_linea_base(salida, forzar=args.forzar)}")

@@ -36,7 +36,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from backend.api.store import RunStore
-from backend.delphi import kpi_operacion, metricas as calidad
+from backend.delphi import kpi_operacion, metricas as calidad, recorte
 from backend.delphi import observabilidad as obs
 from backend.delphi.asesor import asesor_simulado, preparar_ficha
 from backend.delphi.config import RAIZ, ModelPool
@@ -154,7 +154,8 @@ class ServicioDelphi:
         return {"simulado": proveedores == {"simulado"}, "paralelo": getattr(motor, "_paralelo", None),
                 "pausa_s": getattr(motor, "_pausa", None), "expertos": len(config.expertos),
                 "asignacion": config.asignacion_modelos, "min_rondas": config.min_rondas,
-                "max_rondas": config.max_rondas, "umbral_iqr": config.umbral_iqr, "modelos": modelos}
+                "max_rondas": config.max_rondas, "umbral_iqr": config.umbral_iqr, "modelos": modelos,
+                "recortar_ronda_k": recorte.activo()}   # la línea base se mide sin el recorte
 
     # ----- métricas -----
     def _json_opcional(self, ruta: Path | None) -> dict:
@@ -202,7 +203,12 @@ class ServicioDelphi:
             registros = self.store.metricas(estado.run_id)
             if not registros:
                 continue                                # run anterior a la telemetría
-            informe = self.store.informe(estado.run_id).model_dump(mode="json") if estado.estado == "finalizado" else None
+            informe = None
+            if estado.estado == "finalizado":
+                try:
+                    informe = self.store.informe(estado.run_id).model_dump(mode="json")
+                except (OSError, ValueError):       # informe ausente o corrupto: el run cuenta sin precisión
+                    logging.getLogger("delphi").warning("Run %s finalizado sin informe legible", estado.run_id)
             runs.append({"run_id": estado.run_id, "escenario": escenario, "estado": estado.estado, "informe": informe,
                          "registros": registros,
                          "eventos": [e.model_dump(mode="json") for e in self.store.eventos(estado.run_id)]})

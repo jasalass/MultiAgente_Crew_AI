@@ -16,7 +16,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-from backend.delphi import observabilidad as obs
+from backend.delphi import observabilidad as obs, recorte
 from backend.delphi.asesor import asesor_simulado, preparar_ficha
 from backend.delphi.config import RAIZ, ModelPool
 from backend.delphi.conocimiento import BaseConocimiento, EmbedderOpenAI
@@ -95,7 +95,8 @@ def main() -> None:
             "pausa_s": None if args.mock else args.pausa, "expertos": len(args.expertos),
             "asignacion": config.asignacion_modelos, "min_rondas": config.min_rondas,
             "max_rondas": config.max_rondas, "umbral_iqr": config.umbral_iqr,
-            "modelos": {e: str(llm_para(e).model) for e in args.expertos}, "origen": "cli"}
+            "modelos": {e: str(llm_para(e).model) for e in args.expertos}, "origen": "cli",
+            "recortar_ronda_k": recorte.activo()}
     telemetria = obs.Telemetria(destino / obs.ARCHIVO, run_id, args.escenario, obs.proveedores_de(pool), meta)
     try:
         with telemetria.activa():

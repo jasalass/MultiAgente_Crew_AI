@@ -47,9 +47,19 @@ NOMBRES = {
     "C2": "Robustez ante paráfrasis (%)",
 }
 METAS = {
-    "P1": "≥ 80 % en los 3 proyectos base", "P2": "≥ 95 %",
+    "P1": "≥ 80 % en los 3 proyectos base (escenarios *_base y *_repeticion)", "P2": "≥ 95 %",
     "P3": "≥ 90 % y ninguna cita sin respaldo sin su aviso", "C1": "≥ 80 %", "C2": "≥ 80 %",
 }
+# Escenarios que corren un proyecto canónico con la configuración estándar: los que cuentan en KPI-P1.
+# Quedan fuera los que cambian la configuración (erp_mono, erp_auto, marketplace_panel_7).
+SUFIJOS_P1 = ("_base", "_repeticion")
+
+
+def cuenta_para_p1(escenario: str | None) -> bool:
+    """Un run manual (sin escenario) cuenta; uno de la matriz, solo si es base o repetición."""
+    return escenario is None or escenario.endswith(SUFIJOS_P1)
+
+
 # (escenario base, escenario parafraseado) que alimentan KPI-C2
 PARES_PARAFRASIS: tuple[tuple[str, str], ...] = (("clinica_base", "clinica_parafraseado"),)
 
@@ -358,9 +368,10 @@ def resumen_calidad(runs: list[Mapping[str, Any]], referencia: Referencia,
         if run.get("escenario"):
             por_escenario[run["escenario"]].append(p)
 
-    # KPI-P1: solo los proyectos canónicos (casos sin 'igual_a' que se evalúan)
+    # KPI-P1: solo los proyectos canónicos (casos sin 'igual_a' que se evalúan) con la configuración
+    # estándar: los escenarios base y sus repeticiones, no los que cambian la asignación o el panel
     canonicos = [p for p in precision_por_run if p["evaluar_precision"]
-                 and "igual_a" not in referencia.casos[p["caso"]]]
+                 and "igual_a" not in referencia.casos[p["caso"]] and cuenta_para_p1(p["escenario"])]
     p1 = _pct(sum(p["aciertos"] for p in canonicos), sum(p["items"] for p in canonicos))
 
     # KPI-P2: JSON válido al primer intento, juntando todos los runs analizados

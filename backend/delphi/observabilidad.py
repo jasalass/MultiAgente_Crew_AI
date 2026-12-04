@@ -75,10 +75,11 @@ def clasificar_error(error: Any) -> str:
     if type(error).__name__ == "RunCancelado":
         return "cancelado"
     texto = str(error).lower()
+    # El 413 va primero: Groq lo informa con el código "rate_limit_exceeded" aunque no sea un 429.
+    if "error code: 413" in texto or "request too large" in texto:
+        return "http_413"
     if "429" in texto or "rate limit" in texto or "rate_limit" in texto:
         return "http_429"
-    if "413" in texto or "request too large" in texto:
-        return "http_413"
     if "404" in texto or "not found" in texto or "does not exist" in texto or "decommissioned" in texto:
         return "http_404"
     if any(s in texto for s in ("error code: 500", "error code: 502", "error code: 503", "internal error",
@@ -155,6 +156,19 @@ class Telemetria:
     def proveedor(self, modelo: str | None) -> str:
         return self.proveedores.get(modelo or "", "desconocido")
 
+    def modelo(self, crudo: Any) -> str:
+        """Nombre del modelo tal como está en el .env.
+
+        CrewAI informa el modelo sin el prefijo de protocolo "openai/" que agrega crear_llm, pero un
+        modelo cuyo nombre ya empieza con "openai/" (GPT-OSS en Groq) lo conserva: se busca primero
+        el nombre tal cual y después sin el prefijo.
+        """
+        nombre = str(crudo or "desconocido")
+        if nombre in self.proveedores:
+            return nombre
+        sin_prefijo = nombre.removeprefix("openai/")
+        return sin_prefijo if sin_prefijo in self.proveedores or not self.proveedores else nombre
+
     # --- ciclo de vida ---
     @contextmanager
     def activa(self) -> Iterator["Telemetria"]:
@@ -196,9 +210,10 @@ class Telemetria:
         chars_entrada = fin.get("chars_entrada") or (inicio or {}).get("chars_entrada") or 0
         uso = fin.get("uso")
         estimados = uso is None
+        modelo = self.modelo(fin.get("modelo"))
         self.escribir(
             "llm", fin.get("nombre") or "llm", padre=fin.get("padre"), ronda=fin.get("ronda"),
-            modelo=fin.get("modelo"), proveedor=self.proveedor(fin.get("modelo")),
+            modelo=modelo, proveedor=self.proveedor(modelo),
             inicio=_iso((inicio or fin)["momento"]), latencia_ms=latencia,
             tokens_entrada=uso[0] if uso else estimar_tokens(chars_entrada),
             tokens_salida=uso[1] if uso else estimar_tokens(fin.get("chars_salida", 0)),
@@ -335,10 +350,6 @@ _instalado = False
 _candado_instalacion = threading.Lock()
 
 
-def _modelo_evento(modelo: Any) -> str:
-    return str(modelo or "desconocido").removeprefix("openai/")
-
-
 def nombre_llm(agente: str | None, rol: str | None) -> str:
     """Nombre del span de una llamada según la etiqueta activa y el rol del agente de CrewAI.
 
@@ -371,7 +382,7 @@ def _datos_fin(evento: Any, resultado: str, mensajes: Any = None, respuesta: Any
                usage: Any = None) -> dict[str, Any]:
     texto = _texto(mensajes)
     return {"momento": evento.timestamp, "nombre": nombre_llm(_agente.get(), getattr(evento, "agent_role", None)),
-            "modelo": _modelo_evento(evento.model), "padre": _span_actual.get(), "ronda": _ronda.get(),
+            "modelo": evento.model, "padre": _span_actual.get(), "ronda": _ronda.get(),
             "intento": _intento.get(), "resultado": resultado, "uso": _uso(usage),
             "chars_entrada": len(texto), "chars_salida": len(_texto(respuesta)),
             "sha256_entrada": _hash(texto) if texto else None}

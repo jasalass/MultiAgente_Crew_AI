@@ -462,11 +462,16 @@ class DelphiEngine:
             Si sigue inválida tras el reintento, se le pregunta con otro modelo (cambio_modelo):
             un modelo gratuito que se equivoca una vez no debe abortar todo el análisis.
             """
+            # Numeración de intentos en la telemetría: con cada modelo de respaldo sigue avanzando
+            # (la validación y su reintento ya usaron dos), así KPI-P2 cuenta como "primer intento"
+            # solo la primera respuesta del experto.
+            intento = obs.intento_actual()
             with obs.etiqueta(f"experto.{experto_id}"):  # los reintentos quedan a nombre del experto
                 while True:                     # un modelo de respaldo tras otro, mientras haya
                     try:
-                        salida = self._salida_con_reintento(texto, experto_id, prompts[experto_id],
-                                                            llms[experto_id], cuestionario)
+                        with obs.intento(intento):
+                            salida = self._salida_con_reintento(texto, experto_id, prompts[experto_id],
+                                                                llms[experto_id], cuestionario)
                         break
                     except Exception as error:  # inválida otra vez, o el reintento chocó con la cuota
                         motivo = "respuesta inválida" if isinstance(error, ValueError) else "límite de tasa persistente"
@@ -474,8 +479,10 @@ class DelphiEngine:
                         if nuevo is None or not hasattr(nuevo, "call"):
                             raise
                         llms[experto_id] = nuevo
+                        intento += 2
                         try:
-                            texto = str(con_reintentos(lambda: nuevo.call(prompts[experto_id])))
+                            with obs.intento(intento):
+                                texto = str(con_reintentos(lambda: nuevo.call(prompts[experto_id])))
                         except Exception:
                             texto = ""          # también falló: la validación pasa al siguiente modelo
             r = RespuestaExperto(experto_id=anon[experto_id], rol=experto_id, modelo=_modelo(llms[experto_id]),

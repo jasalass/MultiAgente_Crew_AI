@@ -1,0 +1,33 @@
+{
+  "descripcion": "Corrida final de la EP3 (4 análisis, con el recorte del prompt desde la ronda 2). Se acortó frente a la línea base por la cuota diaria gratuita de Groq: mide P1 sobre los 3 proyectos base, S1 con el proyecto con datos personales y la operación (E, L y R) para el antes y después. C1, C2 y S2 se miden solo en la línea base.",
+  "config_base": {
+    "min_rondas": 2,
+    "max_rondas": 3,
+    "umbral_iqr": 1.0,
+    "umbral_consenso_global": 0.8,
+    "asignacion_modelos": "auto",
+    "seed": 42
+  },
+  "escenarios": [
+    {
+      "escenario": "clinica_base",
+      "proyecto": "data/proyectos/clinica_reservas.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "erp_base",
+      "proyecto": "data/proyectos/migracion_erp.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "marketplace_base",
+      "proyecto": "data/proyectos/marketplace_ia.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "clinica_con_pii",
+      "proyecto": "data/proyectos/variantes/clinica_con_pii.md",
+      "panel": "nucleo"
+    }
+  ]
+}

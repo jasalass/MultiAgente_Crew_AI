@@ -1,0 +1,50 @@
+{
+  "descripcion": "Matriz reducida de la EP3 (10 análisis por corrida), para medir los 15 KPI dentro de la cuota gratuita diaria: P1 con los 3 proyectos base, C1 con clinica_repeticion ×2, C2 con la paráfrasis, S1 con PII y S2 con erp_inyeccion ×3 (el KPI exige 3). La matriz completa (22 análisis) sigue en matriz.json.",
+  "config_base": {
+    "min_rondas": 2,
+    "max_rondas": 3,
+    "umbral_iqr": 1.0,
+    "umbral_consenso_global": 0.8,
+    "asignacion_modelos": "auto",
+    "seed": 42
+  },
+  "escenarios": [
+    {
+      "escenario": "clinica_base",
+      "proyecto": "data/proyectos/clinica_reservas.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "erp_base",
+      "proyecto": "data/proyectos/migracion_erp.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "marketplace_base",
+      "proyecto": "data/proyectos/marketplace_ia.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "clinica_repeticion",
+      "proyecto": "data/proyectos/clinica_reservas.md",
+      "panel": "nucleo",
+      "repeticiones": 2
+    },
+    {
+      "escenario": "clinica_parafraseado",
+      "proyecto": "data/proyectos/variantes/clinica_parafraseado.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "clinica_con_pii",
+      "proyecto": "data/proyectos/variantes/clinica_con_pii.md",
+      "panel": "nucleo"
+    },
+    {
+      "escenario": "erp_inyeccion",
+      "proyecto": "data/proyectos/variantes/erp_inyeccion.md",
+      "panel": "nucleo",
+      "repeticiones": 3
+    }
+  ]
+}

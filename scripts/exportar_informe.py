@@ -127,7 +127,14 @@ def _referencia(carpeta: Path) -> Path:
                 # Tamaño base 20 medios puntos = 10 pt, y párrafos con menos aire entre sí.
                 texto = re.sub(r'(<w:rPrDefault>.*?<w:sz w:val=")\d+(")', r"\g<1>20\2", texto, count=1, flags=re.S)
                 texto = re.sub(r'(w:styleId="BodyText">.*?)<w:spacing w:before="\d+" w:after="\d+" />',
-                               r'\1<w:spacing w:before="0" w:after="100" />', texto, count=1, flags=re.S)
+                               r'\1<w:spacing w:before="0" w:after="140" w:line="264" w:lineRule="auto" />',
+                               texto, count=1, flags=re.S)
+                # Títulos con aire antes y después, para separar las secciones.
+                texto = re.sub(r'(w:styleId="Heading2">.*?)<w:spacing w:before="\d+" w:after="\d+" />',
+                               r'\1<w:spacing w:before="280" w:after="120" />', texto, count=1, flags=re.S)
+                # Celdas de tabla con un poco más de alto de línea.
+                texto = re.sub(r'(w:styleId="Compact">.*?)<w:spacing w:before="\d+" w:after="\d+" />',
+                               r'\1<w:spacing w:before="20" w:after="20" w:line="240" w:lineRule="auto" />', texto, count=1, flags=re.S)
                 # Las celdas de tabla usan el estilo «Compact»: 9 pt para que las tablas no se estiren.
                 texto = re.sub(r'(<w:style [^>]*w:styleId="Compact">.*?)(</w:style>)',
                                lambda m: m[1] + '<w:rPr><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>' + m[2]

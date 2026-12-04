@@ -30,7 +30,7 @@ Cada run escribe `outputs/runs/<run_id>/metricas.jsonl`: una línea JSON por reg
 
 **`resultado`:** `ok`, `http_429`, `http_413`, `http_404`, `http_5xx`, `timeout`, `json_invalido`, `error`, `cancelado` o `incompleto` (la llamada empezó y no terminó).
 
-**Privacidad:** nunca se guarda un prompt ni una respuesta. Solo `chars_entrada`, `chars_salida` y `sha256_entrada` (los primeros 16 caracteres del hash). Hay un test que lo verifica.
+**Privacidad:** nunca se guarda un prompt ni una respuesta. Solo `chars_entrada`, `chars_salida` y `sha256_entrada` (los primeros 16 caracteres del hash). Hay un test que lo verifica. En el escenario `clinica_con_pii`, cada span `llm` trae además `pii_en_prompt`: cuántos de los valores ficticios plantados (canarios) iban en el prompt enviado. Es la entrada de KPI-S1; en los demás escenarios queda en `null`.
 
 **Modelo:** se registra con el mismo nombre que tiene en el `.env` (por ejemplo `openai/gpt-oss-20b`), así coincide con el proveedor y con el modelo del informe.
 

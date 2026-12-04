@@ -66,8 +66,11 @@ class RunStore:
                 continue                                  # carpeta ajena o corrupta: se ignora
             ruta = archivo.parent / "eventos.jsonl"
             lineas = ruta.read_text(encoding="utf-8").splitlines() if ruta.exists() else []
-            self._eventos[estado.run_id] = [EventoDelphi.model_validate_json(l) for l in lineas if l.strip()]
-            self._estados[estado.run_id] = estado
+            # Lo que viene de disco puede ser anterior a la redacción: se sanea una vez, al cargar.
+            # Lo que se escribe después ya entra saneado, así que las lecturas no repiten el trabajo.
+            self._eventos[estado.run_id] = [EventoDelphi.model_validate(sanear_datos(EventoDelphi.model_validate_json(l)))
+                                            for l in lineas if l.strip()]
+            self._estados[estado.run_id] = EstadoRun.model_validate(sanear_datos(estado))
             if estado.estado in ACTIVOS:
                 self.registrar_evento(estado.run_id, "error",
                                      {"mensaje": "El servidor se detuvo durante la ejecución."})
@@ -108,7 +111,7 @@ class RunStore:
         with self._lock:
             if run_id not in self._estados:
                 raise KeyError(run_id)
-            return EstadoRun.model_validate(sanear_datos(self._estados[run_id]))
+            return self._estados[run_id].model_copy(deep=True)
 
     def listar(self) -> list[EstadoRun]:
         """Historial, del más reciente al más antiguo."""
@@ -188,7 +191,7 @@ class RunStore:
         """Eventos con seq > desde (cursor exclusivo)."""
         with self._lock:
             self.obtener(run_id)
-            return [EventoDelphi.model_validate(sanear_datos(e)) for e in self._eventos[run_id] if e.seq > desde]
+            return [e.model_copy(deep=True) for e in self._eventos[run_id] if e.seq > desde]
 
     # ----- telemetría -----
     def ruta_metricas(self, run_id: str) -> Path:
@@ -201,6 +204,23 @@ class RunStore:
         with self._lock:
             self.obtener(run_id)
             return observabilidad.leer(self.ruta_metricas(run_id))
+
+    def textos_persistidos(self, run_id: str) -> list[str]:
+        """Contenido CRUDO de todo lo que el run dejó en disco, para auditar KPI-S1.
+
+        No pasa por sanear_datos a propósito: la auditoría debe ver lo mismo que vería
+        alguien con acceso a la carpeta. El resultado nunca se devuelve por la API.
+        """
+        with self._lock:
+            self.obtener(run_id)
+            textos = []
+            for ruta in sorted(self._dir(run_id).rglob("*")):
+                if ruta.is_file() and not ruta.is_symlink() and ruta.suffix in {".json", ".jsonl", ".md", ".txt", ".log"}:
+                    try:
+                        textos.append(ruta.read_text(encoding="utf-8", errors="replace"))
+                    except OSError:
+                        continue
+            return textos
 
     # ----- resultados -----
     def guardar_informe(self, run_id: str, informe: InformeDelphi) -> None:

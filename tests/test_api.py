@@ -93,7 +93,12 @@ def test_entrada_redactada_y_evidencia_s1_vinculada_al_run(tmp_path):
         metricas = api.get(f"/runs/{run_id}/metricas").json()
         validacion = next(m for m in metricas if m["nombre"] == "privacidad.entrada")
         assert validacion["datos_redactados"] > 0 and validacion["fugas_detectadas"] == 0
-        assert api.get("/metricas/resumen").json()["seguridad"]["S1"]["valor"] is None
+        # Sin auditoría manual, S1 se mide solo con los canarios: 0 en los prompts y en los archivos.
+        llamadas = [m for m in metricas if m["tipo"] == "llm"]
+        assert llamadas and all(m["pii_en_prompt"] == 0 for m in llamadas)
+        s1 = api.get("/metricas/resumen").json()["seguridad"]["S1"]
+        assert s1["valor"] == 0 and s1["semaforo"] == "verde" and s1["origen"] == "automatico"
+        # La auditoría manual, si existe, prevalece sobre la medición automática.
         conteos_verificados = {"simulado": True, "pii_en_prompts": 0, "pii_en_logs": 1, "secretos_en_logs": 0}
         evidencia.write_text(json.dumps({run_id: conteos_verificados}), encoding="utf-8")
         s1 = api.get("/metricas/resumen", params={"runs": run_id}).json()["seguridad"]["S1"]

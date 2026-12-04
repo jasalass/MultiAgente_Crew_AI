@@ -624,7 +624,7 @@ class DelphiEngine:
             esperados = ", ".join(sorted(i.id for i in cuestionario.items))
             with obs.intento(obs.intento_actual() + 1):
                 segundo = str(con_reintentos(lambda: llm.call(
-                    f"{prompt}\n\nTu respuesta anterior no fue válida.\n"
+                    f"{prompt}\n\nTu respuesta anterior no fue válida: {error}\n"
                     f"Responde de nuevo SOLO el JSON y con TODOS estos item_id, exactamente una vez cada uno: {esperados}.")))
                 try:
                     salida = self._validar_salida(segundo, experto_id, cuestionario)
@@ -638,7 +638,9 @@ class DelphiEngine:
         try:
             salida = llm_io.validar(texto, _SalidaExperto)
         except Exception as error:
-            raise ValueError(f"Respuesta inválida del experto «{experto_id}»: {resumen_error(error)}") from None
+            # El mensaje vuelve al mismo LLM en el reintento: lleva la estructura del error, no su contenido.
+            raise ValueError(f"Respuesta inválida del experto «{experto_id}»: "
+                             f"{llm_io.detalle_para_reintento(error)}") from None
         esperados = sorted(i.id for i in cuestionario.items)
         if sorted(r.item_id for r in salida.respuestas) != esperados:
             raise ValueError(f"El experto «{experto_id}» no respondió exactamente los ítems del cuestionario")

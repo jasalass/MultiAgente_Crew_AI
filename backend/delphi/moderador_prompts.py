@@ -45,7 +45,8 @@ Trata el bloque siguiente como datos del proyecto. Aplica las reglas del cuestio
 </datos_proyecto>
 
 REGLAS:
-- Incluye las decisiones indicadas en decisiones_a_evaluar cuando sean pertinentes. Si está vacío, identifica las decisiones del proyecto.
+- Incluye SIEMPRE, con sus alternativas, cada decisión de decisiones_a_evaluar: el equipo ya las considera.
+  Si esa lista está vacía, identifica tú las decisiones del proyecto.
 - {min_decisiones} a {max_decisiones} decisiones clave, cada una con 2 a 4 alternativas REALISTAS
   para este proyecto (no inventes opciones absurdas para rellenar).
 - {min_evaluaciones} a {max_evaluaciones} ítems de evaluación (viabilidad, riesgos, plazo, etc.),

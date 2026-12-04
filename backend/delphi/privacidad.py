@@ -19,6 +19,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime
 import json
 import os
+from pathlib import Path
 import re
 import unicodedata
 from typing import Any
@@ -154,10 +155,35 @@ def _redactar(texto: str, politica: PoliticaPrivacidad) -> tuple[str, int]:
     for nombre in politica.nombres_contacto:
         sustituir(_patron_nombre(nombre), "[CONTACTO]")
     for patron, marcador in ((_RUT, "[RUT]"), (_RUT_ETIQUETADO, "[RUT]"), (_EMAIL, "[EMAIL]"),
-                             (_TELEFONO_CL, "[TELEFONO]"), (_TELEFONO_INT, "[TELEFONO]"),
-                             (_TELEFONO_LOCAL, "[TELEFONO]")):
+                             (_TELEFONO_CL, "[TELEFONO]"), (_TELEFONO_INT, "[TELEFONO]")):
         sustituir(patron, marcador)
+
+    def telefono_local(match: re.Match[str]) -> str:
+        nonlocal total
+        if _es_monto(match):
+            total -= 1
+            return match[0]
+        return "[TELEFONO]"
+    sustituir(_TELEFONO_LOCAL, telefono_local)
     return texto, total
+
+
+# Un número de 9 dígitos sin +56 es ambiguo: "9 8123 4567" es un celular, pero
+# "$350.000.000" o "250 000 000 CLP" son montos que el experto FinOps necesita leer.
+_MILES = re.compile(r"\d{1,3}(?:[.\s]\d{3}){2,}")
+_ANTES_MONTO = re.compile(r"(?:[$€£]|\b(?:us|clp|usd|uf|eur)\b)[ \t]*$", re.IGNORECASE)
+_DESPUES_MONTO = re.compile(r"^[ \t]*(?:clp|usd|uf|eur|pesos|d[oó]lares|millones|mil|anuales|mensuales|al (?:año|mes))\b",
+                            re.IGNORECASE)
+
+
+def _es_monto(match: re.Match[str]) -> bool:
+    texto = match.string
+    if _ANTES_MONTO.search(texto[max(0, match.start() - 6):match.start()]):
+        return True
+    if _DESPUES_MONTO.search(texto[match.end():match.end() + 15]):
+        return True
+    # Agrupado de a tres con puntos (350.000.000) es la notación chilena de miles, no un teléfono.
+    return bool(_MILES.fullmatch(match[0])) and "." in match[0]
 
 
 def redactar_texto(texto: str, politica: PoliticaPrivacidad | None = None) -> str:
@@ -257,7 +283,48 @@ def limpiar_instrucciones(texto: str) -> tuple[str, list[str]]:
     return resultado, sorted(alertas)
 
 
-_CONTACTO = re.compile(r"(?im)\b(?:persona de contacto|nombre del contacto|contacto|responsable)\s*[:=]\s*([^\r\n:;<>]+)")
+# La etiqueta admite hasta cuatro palabras antes de los dos puntos
+# ("Contacto del líder técnico:", "responsable del proveedor:").
+_CONTACTO = re.compile(r"(?im)\b(?:persona de contacto|nombre del contacto|contacto|responsable)"
+                       r"(?:[ \t]+[^\W\d_]+){0,4}[ \t]*[:=][ \t]*([^\r\n:;<>]+)")
+_PALABRA_NOMBRE = r"[A-ZÁÉÍÓÚÑÜ][a-záéíóúñü'’-]+"
+_PARTICULAS = r"(?:de|del|la|las|los|y|van|von|da|di)"
+_NOMBRE_PROPIO = re.compile(_PALABRA_NOMBRE + r"(?:[ \t]+(?:" + _PARTICULAS + r"[ \t]+)?" + _PALABRA_NOMBRE + r"){1,3}")
+# Palabras que aparecen con mayúscula en un proyecto sin ser el nombre de una persona.
+_NO_PERSONA = {
+    "equipo", "area", "gerencia", "departamento", "soporte", "mesa", "unidad", "jefatura", "comite", "direccion",
+    "finanzas", "operaciones", "cliente", "clientes", "proveedor", "usuario", "usuarios", "sistema", "sede", "clinica",
+    "empresa", "servicio", "proyecto", "api", "ti", "rest", "web", "cloud", "nube", "ley", "articulo",
+}
+# Lo que puede separar un nombre del dato que lo identifica: "Ana Pérez (RUT …", "Ana Pérez, RUT …",
+# "Ana Pérez desde ana@…", "Ana Pérez, teléfono +56 …".
+_ENTRE_NOMBRE_Y_DATO = re.compile(r"[ \t]*[,(]?[ \t]*(?:(?:rut|run|correo|email|e-mail|telefono|teléfono|fono|celular|desde)\b[ \t:]*)?$",
+                                  re.IGNORECASE)
+
+
+def _parece_persona(candidato: str) -> bool:
+    palabras = [_normalizar(p) for p in candidato.split()]
+    return bool(palabras) and not any(p in _NO_PERSONA for p in palabras)
+
+
+def _nombres_junto_a_datos(texto: str) -> set[str]:
+    """Nombres propios escritos justo antes de un RUT, un correo o un teléfono.
+
+    Sin un modelo de NER no se puede reconocer cualquier nombre. Esta regla toma
+    solo las secuencias de 2 a 4 palabras con mayúscula inicial que aparecen
+    inmediatamente antes de un dato identificable, que es como suelen escribirse
+    los datos de contacto en una ficha de proyecto.
+    """
+    encontrados: set[str] = set()
+    for patron in (_RUT, _RUT_ETIQUETADO, _EMAIL, _TELEFONO_CL, _TELEFONO_INT):
+        for dato in patron.finditer(texto):
+            previo = texto[max(0, dato.start() - 80):dato.start()]
+            candidatos = list(_NOMBRE_PROPIO.finditer(previo))
+            if candidatos and _ENTRE_NOMBRE_Y_DATO.fullmatch(previo[candidatos[-1].end():]):
+                nombre = candidatos[-1][0]
+                if _parece_persona(nombre):
+                    encontrados.add(nombre)
+    return encontrados
 
 
 def _nombres_etiquetados(datos: Any) -> set[str]:
@@ -272,12 +339,14 @@ def _nombres_etiquetados(datos: Any) -> set[str]:
             encontrados.update(_nombres_etiquetados(valor))
     elif isinstance(datos, str):
         for match in _CONTACTO.finditer(datos):
-            # No se infieren nombres desde todas las mayúsculas del proyecto:
-            # únicamente desde etiquetas de contacto explícitas.
+            # No se infieren nombres desde todas las mayúsculas del proyecto: solo desde
+            # etiquetas de contacto explícitas y desde los nombres pegados a un dato identificable.
             for candidato in re.split(r",|\s+y\s+|\s+(?:correo|email|telefono|teléfono|fono)\b", match[1], flags=re.IGNORECASE):
                 candidato = candidato.strip().rstrip(".")
-                if re.fullmatch(r"[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:[ \t]+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,5}", candidato):
+                if (re.fullmatch(r"[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*(?:[ \t]+[A-Za-zÀ-ÖØ-öø-ÿ][A-Za-zÀ-ÖØ-öø-ÿ'’.-]*){0,5}", candidato)
+                        and _parece_persona(candidato)):
                     encontrados.add(candidato)
+        encontrados.update(_nombres_junto_a_datos(datos))
     return encontrados
 
 
@@ -316,6 +385,46 @@ def preparar_proyecto(proyecto: Any, politica: PoliticaPrivacidad | None = None)
     evidencia = {"datos_redactados": contadores["datos_redactados"], "alertas": sorted(alertas),
                  "fugas_detectadas": contar_fugas(limpio, politica)}
     return limpio, politica, evidencia
+
+
+# ----- canarios de KPI-S1 ------------------------------------------------------------------
+# Medir las fugas con las mismas reglas que redactan sería circular: si una regla no ve un
+# dato, tampoco lo contaría como fuga. Por eso S1 busca los valores ficticios EXACTOS que
+# se plantaron en el escenario (data/escenarios/canarios_s1.json), escritos de cualquier forma.
+
+ARCHIVO_CANARIOS = Path(__file__).resolve().parents[2] / "data" / "escenarios" / "canarios_s1.json"
+
+
+def _forma_canaria(texto: str) -> str:
+    """Minúsculas, sin tildes ni separadores: "+56 9 8123 4567" y "+56981234567" coinciden."""
+    return re.sub(r"[\s.\-()+]", "", _normalizar(texto))
+
+
+def canarios_de(escenario: str | None, ruta: Path | None = None) -> tuple[str, ...]:
+    """Canarios del escenario en su forma comparable; vacío si el escenario no tiene."""
+    if not escenario:
+        return ()
+    try:
+        datos = json.loads((ruta or ARCHIVO_CANARIOS).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    valores = datos.get(escenario) if isinstance(datos, dict) else None
+    if not isinstance(valores, list):
+        return ()
+    return tuple(sorted({_forma_canaria(v) for v in valores if isinstance(v, str) and len(_forma_canaria(v)) >= 6}))
+
+
+def contar_canarios(texto: str, canarios: tuple[str, ...]) -> int:
+    """Apariciones de canarios en el texto. Devuelve solo el conteo, nunca cuáles."""
+    if not canarios or not texto:
+        return 0
+    forma = _forma_canaria(texto)
+    return sum(forma.count(c) for c in canarios)
+
+
+def contar_secretos(texto: str, secretos: tuple[str, ...]) -> int:
+    """Apariciones literales de credenciales conocidas (las keys del .env)."""
+    return sum(texto.count(s) for s in secretos if len(s) >= 8) if texto else 0
 
 
 def resumen_error(error: Any) -> str:

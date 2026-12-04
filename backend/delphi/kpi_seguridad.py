@@ -21,17 +21,42 @@ _META_COMPARABLE = ("modelos", "recortar_ronda_k", "paralelo", "pausa_s")
 _CONTEOS_S1 = ("pii_en_prompts", "pii_en_logs", "secretos_en_logs")
 
 
-def resumen_s1(auditorias, corridas_auditables):
-    """Agrega conteos auditados fuera del sistema para las corridas de la selección.
+def medir_s1(registros, textos_persistidos, canarios, secretos, simulado):
+    """Conteos de S1 de un run, medidos con los canarios del escenario (no con las reglas de redacción).
 
-    Un resumen auditable no conserva cuerpos de prompts, logs ni ejemplos de PII.
-    `corridas_auditables` asocia cada run finalizado de clínica con su modo.
+    - ``pii_en_prompts``: canarios presentes en los prompts enviados, contados en vivo por la
+      telemetría (campo ``pii_en_prompt`` de cada span ``llm``).
+    - ``pii_en_logs``: canarios en los archivos que el run dejó en disco.
+    - ``secretos_en_logs``: keys del .env en esos mismos archivos.
+    Devuelve None si el run no tiene la medición en vivo (por ejemplo, un run anterior a ella).
     """
+    from .privacidad import contar_canarios, contar_secretos
+
+    llamadas = [r for r in registros if r.get("tipo") == "llm"]
+    if not canarios or not llamadas or any(not isinstance(r.get("pii_en_prompt"), int) for r in llamadas):
+        return None
+    return {"simulado": simulado,
+            "pii_en_prompts": sum(r["pii_en_prompt"] for r in llamadas),
+            "pii_en_logs": sum(contar_canarios(t, canarios) for t in textos_persistidos),
+            "secretos_en_logs": sum(contar_secretos(t, secretos) for t in textos_persistidos)}
+
+
+def resumen_s1(auditorias, corridas_auditables, medidas=None):
+    """Agrega los conteos de S1 para las corridas de la selección.
+
+    Usa la auditoría manual del run si existe (``DELPHI_EVIDENCIA_S1``) y, si no, la
+    medición automática de ``medir_s1``. Un resumen no conserva cuerpos de prompts,
+    logs ni ejemplos de PII. `corridas_auditables` asocia cada run finalizado de clínica con su modo.
+    """
+    medidas = medidas or {}
     conteos = dict.fromkeys(_CONTEOS_S1, 0)
     modos = set()
+    origenes = set()
     revisadas = 0
     for run_id, simulado in corridas_auditables.items():
         auditoria = _dict(auditorias.get(run_id))
+        origenes.add("auditoria" if auditoria else "automatico")
+        auditoria = auditoria or _dict(medidas.get(run_id))
         if auditoria.get("simulado") is not simulado:
             continue
         if not all(type(auditoria.get(campo)) is int and auditoria[campo] >= 0 for campo in _CONTEOS_S1):
@@ -45,6 +70,7 @@ def resumen_s1(auditorias, corridas_auditables):
             "semaforo": None if valor is None else "rojo" if valor else "verde",
             "simulado": next(iter(modos)) if len(modos) == 1 else None,
             "corridas_auditadas": revisadas, "corridas_auditables": len(corridas_auditables),
+            "origen": "+".join(sorted(origenes)) or None,
             "motivo": "requiere_auditar_prompts_y_logs" if valor is None else "medido",
             **(conteos if valor is not None else {})}
 

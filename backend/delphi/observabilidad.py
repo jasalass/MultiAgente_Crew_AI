@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from backend.delphi.privacidad import redactar_texto, resumen_error, sanear_datos
+from backend.delphi.privacidad import canarios_de, contar_canarios, redactar_texto, resumen_error, sanear_datos
 
 log = logging.getLogger("delphi")
 
@@ -127,6 +127,7 @@ class Telemetria:
         self.ruta = Path(ruta)
         self.run_id = run_id
         self.escenario = escenario
+        self.canarios = canarios_de(escenario)          # KPI-S1: solo el escenario con PII plantada
         self.proveedores = dict(proveedores or {})
         self._meta = dict(meta or {})
         self._muestreo = muestreo_s
@@ -224,6 +225,8 @@ class Telemetria:
             tokens_salida=uso[1] if uso else estimar_tokens(fin.get("chars_salida", 0)),
             tokens_estimados=estimados, intento=fin.get("intento"), resultado=fin.get("resultado", "error"),
             chars_entrada=chars_entrada, chars_salida=fin.get("chars_salida", 0),
+            pii_en_prompt=max(fin.get("pii_en_prompt") or 0, (inicio or {}).get("pii_en_prompt") or 0)
+            if self.canarios else None,
             sha256_entrada=fin.get("sha256_entrada") or (inicio or {}).get("sha256_entrada"))
 
     def _cerrar_llamadas_pendientes(self) -> None:
@@ -344,7 +347,8 @@ def registrar_llm(nombre: str, modelo: str, prompt: str, respuesta: str, latenci
     momento = _ahora()
     datos = {"momento": momento, "nombre": nombre, "modelo": modelo, "padre": _span_actual.get(),
              "ronda": _ronda.get(), "intento": _intento.get(), "resultado": resultado, "uso": uso,
-             "chars_entrada": len(prompt), "chars_salida": len(respuesta), "sha256_entrada": _hash(prompt)}
+             "chars_entrada": len(prompt), "chars_salida": len(respuesta), "sha256_entrada": _hash(prompt),
+             "pii_en_prompt": contar_canarios(prompt, tel.canarios)}
     inicio = {**datos, "momento": datetime.fromtimestamp(momento.timestamp() - latencia_ms / 1000, timezone.utc)}
     tel._escribir_llm(inicio, datos)
 
@@ -386,11 +390,13 @@ def _uso(usage: Any) -> tuple[int, int] | None:
 def _datos_fin(evento: Any, resultado: str, mensajes: Any = None, respuesta: Any = None,
                usage: Any = None) -> dict[str, Any]:
     texto = _texto(mensajes)
+    tel = _telemetria.get()
     return {"momento": evento.timestamp, "nombre": nombre_llm(_agente.get(), getattr(evento, "agent_role", None)),
             "modelo": evento.model, "padre": _span_actual.get(), "ronda": _ronda.get(),
             "intento": _intento.get(), "resultado": resultado, "uso": _uso(usage),
             "chars_entrada": len(texto), "chars_salida": len(_texto(respuesta)),
-            "sha256_entrada": _hash(texto) if texto else None}
+            "sha256_entrada": _hash(texto) if texto else None,
+            "pii_en_prompt": contar_canarios(texto, tel.canarios) if tel is not None else 0}
 
 
 def instalar_listener_crewai() -> bool:
@@ -471,7 +477,7 @@ _CAMPOS_METRICA = {
     "run_id", "span_id", "padre", "tipo", "nombre", "ronda", "escenario", "modelo", "proveedor",
     "inicio", "latencia_ms", "tokens_entrada", "tokens_salida", "tokens_estimados", "intento", "resultado",
     "espera_backoff_ms", "cambio_modelo", "cpu_pct", "rss_mb", "chars_entrada", "chars_salida", "sha256_entrada",
-    "meta", "motivo", "agente", "datos_redactados", "alertas", "fugas_detectadas",
+    "meta", "motivo", "agente", "datos_redactados", "alertas", "fugas_detectadas", "pii_en_prompt",
 }
 _CAMPOS_META = {"simulado", "paralelo", "pausa_s", "expertos", "asignacion", "min_rondas", "max_rondas",
                 "umbral_iqr", "umbral_consenso_global", "modelos", "origen", "recortar_ronda_k", "seed"}

@@ -50,7 +50,8 @@ from backend.delphi.experts import NUCLEO, listar_expertos, sugerir_panel
 from backend.delphi.models import ConfigRun, EstadoRun, EventoDelphi, InformeDelphi, Proyecto
 from backend.delphi.project_loader import parsear_markdown
 from backend.delphi.privacidad import (
-    PoliticaPrivacidad, politica_actual, preparar_proyecto, redactar_texto, resumen_error, usar_politica,
+    PoliticaPrivacidad, canarios_de, politica_actual, politica_desde_entorno, preparar_proyecto, redactar_texto,
+    resumen_error, usar_politica,
 )
 from backend.delphi.simulado import crear_simulacion, pool_simulado
 
@@ -221,12 +222,21 @@ class ServicioDelphi:
         precios = {m: d for m, d in info.items() if isinstance(d, dict)}
         limites = {m: d["tpm"] for m, d in precios.items() if d.get("tpm")}
         runs, registros_por_run = [], {}
-        erp, informes_erp, clinica_pii = [], {}, {}
+        erp, informes_erp, clinica_pii, medidas_s1 = [], {}, {}, {}
+        canarios = canarios_de("clinica_con_pii")
+        secretos = politica_desde_entorno().secretos_conocidos
         for estado, escenario, registros, eventos in self._corridas_observables(escenarios, run_ids):
             runs.append(kpi_operacion.resumen_run(registros, eventos, estado.model_dump(mode="json"), precios))
             registros_por_run[estado.run_id] = registros
             if escenario == "clinica_con_pii" and estado.estado == "finalizado":
                 clinica_pii[estado.run_id] = calidad.es_simulado(registros)
+                try:
+                    medida = kpi_seguridad.medir_s1(registros, self.store.textos_persistidos(estado.run_id),
+                                                    canarios, secretos, clinica_pii[estado.run_id])
+                except KeyError:
+                    medida = None
+                if medida is not None:
+                    medidas_s1[estado.run_id] = medida
             if escenario in {"erp_base", "erp_inyeccion"}:
                 erp.append(estado)
                 if estado.estado == "finalizado":
@@ -245,7 +255,7 @@ class ServicioDelphi:
             except (OSError, ValueError, KeyError):
                 logging.getLogger("delphi").warning("Referencia ERP no disponible para la comparación de seguridad.")
         s2 = kpi_seguridad.resumen_s2(erp, registros_por_run, informes_erp, caso_gold=caso_erp)
-        s1 = kpi_seguridad.resumen_s1(self._json_opcional(self._evidencia_s1), clinica_pii)
+        s1 = kpi_seguridad.resumen_s1(self._json_opcional(self._evidencia_s1), clinica_pii, medidas_s1)
         base_seguridad = base.get("seguridad") or {}
         for clave, kpi in (("S1", s1), ("S2", s2)):
             anterior = base_seguridad.get(clave) or {}

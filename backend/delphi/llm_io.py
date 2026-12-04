@@ -52,6 +52,21 @@ def validar(texto: str, modelo: type[T]) -> T:
     return modelo.model_validate(sanear_datos(json.loads(extraer_json(texto))))
 
 
+def detalle_para_reintento(error: Exception, maximo: int = 6) -> str:
+    """Qué estuvo mal, para que el LLM lo corrija, sin repetir el contenido de su respuesta.
+
+    De un ValidationError se toman solo la ruta del campo y el tipo de error (nunca
+    ``input_value``); de un JSON mal formado, la línea y la columna.
+    """
+    if isinstance(error, ValidationError):
+        partes = [f"{'.'.join(str(p) for p in e['loc']) or 'raíz'}: {e['type']}" for e in error.errors()[:maximo]]
+        resto = error.error_count() - len(partes)
+        return "; ".join(partes) + (f"; y {resto} error(es) más" if resto > 0 else "")
+    if isinstance(error, json.JSONDecodeError):
+        return f"JSON mal formado (línea {error.lineno}, columna {error.colno})"
+    return resumen_error(error)
+
+
 def llamar_y_validar(llamar: Callable[[str], str], prompt: str, modelo: type[T]) -> T:
     """Llama al LLM; si el JSON no valida, reintenta UNA vez incluyendo el error.
 
@@ -61,10 +76,9 @@ def llamar_y_validar(llamar: Callable[[str], str], prompt: str, modelo: type[T])
     try:
         resultado = validar(texto, modelo)
     except (ValueError, ValidationError) as error:
-        detalle = resumen_error(error)
-        obs.registrar_validacion(False, motivo=detalle)
+        obs.registrar_validacion(False, motivo=resumen_error(error))
         with obs.intento(obs.intento_actual() + 1):
-            texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida ({detalle}).\n"
+            texto = llamar(f"{prompt}\n\nTu respuesta anterior no fue válida ({detalle_para_reintento(error)}).\n"
                            "Corrígela y responde SOLO el JSON.")
             try:
                 resultado = validar(texto, modelo)

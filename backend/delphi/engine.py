@@ -24,7 +24,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from backend.delphi import llm_io, stats
+from backend.delphi import llm_io, recorte, stats
 from backend.delphi import observabilidad as obs
 from backend.delphi.adr import construir_adrs
 from backend.delphi.anonymizer import sintetizar_argumentos
@@ -569,12 +569,15 @@ class DelphiEngine:
                 "respuestas": [r.model_dump() for r in anterior.respuestas],
                 "riesgos_detectados": anterior.riesgos_detectados}
             contexto["feedback"] = feedback
+            if recorte.activo():           # corrección 3: que el prompt quepa en los planes gratuitos
+                contexto["respuesta_anterior"], contexto["feedback"] = recorte.recortar(
+                    contexto["respuesta_anterior"], feedback)
         guard_independencia(contexto)      # lanza ValueError si se filtra algo ajeno
         if ronda == 1:
             prompt = construir_prompt_ronda_1(experto, contexto["proyecto"], contexto["cuestionario"])
         else:
             prompt = construir_prompt_ronda_k(experto, contexto["proyecto"], contexto["cuestionario"],
-                                              contexto["respuesta_anterior"], feedback, ronda)
+                                              contexto["respuesta_anterior"], contexto["feedback"], ronda)
         return prompt + bloque_ficha(self._ficha)
 
     def _salida_con_reintento(self, texto: str, experto_id: str, prompt: str, llm: Any,

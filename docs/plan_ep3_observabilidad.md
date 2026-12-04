@@ -192,7 +192,7 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
 - [ ] **Correcciones con antes y después** (para IE3 e IE6). Se toma una línea base **antes** de tocar nada, se corrige y se vuelve a medir:
   1. **Código listo** (bigramas); falta medir antes y después con `scripts/comparar_riesgos.py` sobre la línea base. Conteo de riesgos ("5 menciones"): comparar por similitud de embeddings o por bigramas en `consolidar_riesgos`.
   2. **Script de comparación listo** (`scripts/comparar_umbral.py`); falta medir sobre la línea base y decidir el valor. Umbral de consenso: comparar la discriminación entre proyectos con `umbral_iqr` 1 y 0,5.
-  3. Pérdida de familia por 413 en GPT-OSS: recortar el prompt de la ronda k o asignar ese modelo solo a roles con prompts cortos.
+  3. Pérdida de familia por 413 en GPT-OSS: recortar el prompt de la ronda k o asignar ese modelo solo a roles con prompts cortos. **Recorte listo** (`backend/delphi/recorte.py`, `DELPHI_RECORTAR_RONDA_K=true`, apagado por defecto); falta comprobar con runs reales si GPT-OSS responde la ronda 2.
   4. Lo que aparezca en las trazas (por ejemplo, un experto que siempre es el más lento o un modelo con JSON inválido recurrente).
 - [x] Tests de `metricas.py` con runs de ejemplo (`tests/test_metricas.py`) y del gold (`tests/test_gold.py`).
 - [ ] **Editora del informe (IE5)**: arma el documento de 5 páginas (§7) con las secciones que entrega cada uno.

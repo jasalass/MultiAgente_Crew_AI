@@ -172,9 +172,9 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
 
 **Rama:** `feat/obs-metricas`
 
-- [ ] `data/evaluacion/gold.json`: el **conjunto de referencia** con el veredicto esperado y la alternativa esperada por decisión para los 3 proyectos canónicos y sus variantes. Lo **validan los tres** en una reunión de 30 min. Esto cierra además el pendiente "Validación con criterio humano" del README §5.
-- [ ] `data/proyectos/variantes/`: los escenarios con variabilidad de datos (§5), derivados de los 3 proyectos.
-- [ ] `backend/delphi/metricas.py`: funciones puras, sin LLM y testeables, que leen `informe.json`, `rondas.json` y `metricas.jsonl`:
+- [ ] `data/evaluacion/gold.json`: **borrador listo**, falta la reunión de validación. El **conjunto de referencia** con el veredicto esperado y la alternativa esperada por decisión para los 3 proyectos canónicos y sus variantes. Lo **validan los tres** en una reunión de 30 min. Esto cierra además el pendiente "Validación con criterio humano" del README §5.
+- [x] `data/proyectos/variantes/`: los escenarios con variabilidad de datos (§5), derivados de los 3 proyectos.
+- [x] `backend/delphi/metricas.py` y `GET /metricas/calidad` (excluye los runs simulados salvo `?incluir_simulados=true`): funciones puras, sin LLM y testeables, que leen `informe.json`, `rondas.json` y `metricas.jsonl`:
   - **Precisión:**
     - P1: % de respuestas con JSON válido al primer intento, por modelo.
     - P2: acierto del veredicto de viabilidad frente al gold.
@@ -188,13 +188,13 @@ Los dos primeros endpoints ya existen. Para desarrollar el dashboard sin gastar 
     - E1: errores cada 100 llamadas, por tipo y por modelo.
     - E2: `cambio_modelo` y reintentos por run.
     - E3: % de runs que terminan en `error` o `cancelado`.
-- [ ] `scripts/analizar_trazas.py`: recorre `eventos.jsonl` y `metricas.jsonl` y produce `docs/observabilidad/hallazgos.md` con los **puntos críticos**: cuellos de botella, anomalías por modelo, patrones de error y su causa raíz.
+- [ ] `scripts/analizar_trazas.py` **listo** (11 detectores, tests en `tests/test_analizar_trazas.py`); falta generar `hallazgos.md` con la corrida de línea base. Recorre `eventos.jsonl` y `metricas.jsonl` y produce `docs/observabilidad/hallazgos.md` con los **puntos críticos**: cuellos de botella, anomalías por modelo, patrones de error y su causa raíz.
 - [ ] **Correcciones con antes y después** (para IE3 e IE6). Se toma una línea base **antes** de tocar nada, se corrige y se vuelve a medir:
-  1. Conteo de riesgos ("5 menciones"): comparar por similitud de embeddings o por bigramas en `consolidar_riesgos`.
-  2. Umbral de consenso: comparar la discriminación entre proyectos con `umbral_iqr` 1 y 0,5.
-  3. Pérdida de familia por 413 en GPT-OSS: recortar el prompt de la ronda k o asignar ese modelo solo a roles con prompts cortos.
+  1. **Código listo** (bigramas); falta medir antes y después con `scripts/comparar_riesgos.py` sobre la línea base. Conteo de riesgos ("5 menciones"): comparar por similitud de embeddings o por bigramas en `consolidar_riesgos`.
+  2. **Script de comparación listo** (`scripts/comparar_umbral.py`); falta medir sobre la línea base y decidir el valor. Umbral de consenso: comparar la discriminación entre proyectos con `umbral_iqr` 1 y 0,5.
+  3. Pérdida de familia por 413 en GPT-OSS: recortar el prompt de la ronda k o asignar ese modelo solo a roles con prompts cortos. **Recorte listo** (`backend/delphi/recorte.py`, `DELPHI_RECORTAR_RONDA_K=true`, apagado por defecto); falta comprobar con runs reales si GPT-OSS responde la ronda 2.
   4. Lo que aparezca en las trazas (por ejemplo, un experto que siempre es el más lento o un modelo con JSON inválido recurrente).
-- [ ] Tests de `metricas.py` con runs de ejemplo.
+- [x] Tests de `metricas.py` con runs de ejemplo (`tests/test_metricas.py`) y del gold (`tests/test_gold.py`).
 - [ ] **Editora del informe (IE5)**: arma el documento de 5 páginas (§7) con las secciones que entrega cada uno.
 
 ### 👤 Jenaro: dashboard, seguridad y uso responsable (IE4, IE8)

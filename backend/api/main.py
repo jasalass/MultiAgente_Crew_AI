@@ -10,7 +10,8 @@ a la vez, 5 por defecto), DELPHI_PAUSA (segundos entre el inicio de un experto y
 5 por defecto) y DELPHI_PAUSA_SIMULADO (latencia ficticia por experto).
 
 Observabilidad (EP3): cada run escribe su telemetría en metricas.jsonl y la API la expone en
-GET /runs/{id}/metricas y GET /metricas/resumen. Variables: DELPHI_LOG_FORMATO (json | texto,
+GET /runs/{id}/metricas, GET /metricas/resumen (operación) y GET /metricas/calidad (precisión y
+consistencia frente a data/evaluacion/gold.json, o DELPHI_GOLD). Variables: DELPHI_LOG_FORMATO (json | texto,
 json por defecto), DELPHI_MUESTREO (segundos entre muestras de CPU y RAM, 2 por defecto),
 DELPHI_SIMULADO_ERRORES (probabilidad de un 429 simulado por experto, 0 por defecto),
 DELPHI_LINEA_BASE (resumen JSON de la corrida de referencia; por defecto
@@ -35,7 +36,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse, Response
 
 from backend.api.store import RunStore
-from backend.delphi import kpi_operacion
+from backend.delphi import kpi_operacion, metricas as calidad
 from backend.delphi import observabilidad as obs
 from backend.delphi.asesor import asesor_simulado, preparar_ficha
 from backend.delphi.config import RAIZ, ModelPool
@@ -185,6 +186,28 @@ class ServicioDelphi:
             registros_por_run[estado.run_id] = registros
         resumen = kpi_operacion.resumen_global(runs, registros_por_run, self._json_opcional(self._linea_base) or None,
                                                limites, obs.proveedores_de(self.pool))
+        return {"generado": _ahora().isoformat(), **resumen}
+
+    def resumen_calidad(self, escenarios: set[str] | None = None, run_ids: set[str] | None = None,
+                        incluir_simulados: bool = False) -> dict[str, Any]:
+        """KPI de calidad (P1-P3, C1-C2) frente al gold. La línea base sale de la clave 'calidad' del
+        mismo JSON de línea base que usa el resumen de operación."""
+        ruta_gold = os.environ.get("DELPHI_GOLD")
+        referencia = calidad.cargar_referencia(RAIZ, Path(ruta_gold) if ruta_gold else None)
+        runs = []
+        for estado in self.store.listar():
+            escenario = self.store.escenario(estado.run_id)
+            if (run_ids and estado.run_id not in run_ids) or (escenarios and escenario not in escenarios):
+                continue
+            registros = self.store.metricas(estado.run_id)
+            if not registros:
+                continue                                # run anterior a la telemetría
+            informe = self.store.informe(estado.run_id).model_dump(mode="json") if estado.estado == "finalizado" else None
+            runs.append({"run_id": estado.run_id, "escenario": escenario, "estado": estado.estado, "informe": informe,
+                         "registros": registros,
+                         "eventos": [e.model_dump(mode="json") for e in self.store.eventos(estado.run_id)]})
+        base = self._json_opcional(self._linea_base).get("calidad") or None
+        resumen = calidad.resumen_calidad(runs, referencia, base, incluir_simulados)
         return {"generado": _ahora().isoformat(), **resumen}
 
     # ----- hilo trabajador -----
@@ -358,6 +381,17 @@ def crear_app(servicio: ServicioDelphi | None = None) -> FastAPI:
         """
         separar = lambda texto: {v.strip() for v in texto.split(",") if v.strip()} if texto else None
         return srv(request).resumen_metricas(separar(escenario), separar(runs))
+
+    @app.get("/metricas/calidad")
+    def resumen_calidad(request: Request, escenario: str | None = None, runs: str | None = None,
+                        incluir_simulados: bool = False) -> dict[str, Any]:
+        """KPI de calidad (P1-P3, C1-C2) frente al gold, con detalle de precisión, consistencia y errores.
+
+        Por defecto excluye los runs simulados (los KPI de calidad se miden con modelos reales);
+        `incluir_simulados=true` los suma para probar el dashboard.
+        """
+        separar = lambda texto: {v.strip() for v in texto.split(",") if v.strip()} if texto else None
+        return srv(request).resumen_calidad(separar(escenario), separar(runs), incluir_simulados)
 
     @app.get("/runs/{run_id}/adr.zip")
     def adr_zip(request: Request, run_id: str) -> Response:

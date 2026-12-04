@@ -219,6 +219,34 @@ def _normalizar_cita(texto: str) -> str:
     return re.sub(r"[ \t]+", " ", texto)
 
 
+def clasificar_citas(ficha: str, registro: list[dict]) -> tuple[list[str], list[str]]:
+    """Citas legales entre corchetes de la ficha: (respaldadas, sin respaldo).
+
+    Una cita está respaldada si es una de las que devolvió consultar_ley_21719 o si todos los
+    artículos que nombra fueron devueltos por esa búsqueda. La usan verificar_ficha y KPI-P3
+    (metricas.py).
+    """
+    validas = {_normalizar_cita(c) for r in registro if r["herramienta"] == "consultar_ley_21719"
+               for c in r["resultados"]}
+    articulos_validos = {_numero_articulo(m) for v in validas for m in re.findall(r"art\. ([0-9]+(?: [a-z]+)?)", v)}
+    respaldadas, inventadas = [], []
+    for cita_ficha in dict.fromkeys(re.findall(r"\[([^\[\]]+)\]", _normalizar_cita(ficha))):
+        if not re.search(r"(?i)\b(ley|art)", cita_ficha):
+            continue                                           # corchetes que no son citas legales
+        # Vale si es la cita devuelta (el modelo suele recortar "…, texto según la Ley 21.719") …
+        if any(v.startswith(cita_ficha.strip().rstrip(" .,")) for v in validas):
+            respaldadas.append(cita_ficha.strip())
+            continue
+        # … o si todos los artículos que nombra, en cualquier formato, fueron devueltos por la búsqueda.
+        numeros = [_numero_articulo(" ".join(p for p in m if p)) for m in
+                   re.findall(r"(?i)art(?:[íi]culo|\.)?\s*([0-9]+)\s*[°º]?\s*(bis|ter|quater|quinquies|sexies)?", cita_ficha)]
+        if numeros and all(n in articulos_validos for n in numeros):
+            respaldadas.append(cita_ficha.strip())
+            continue
+        inventadas.append(cita_ficha.strip()[:90])
+    return respaldadas, inventadas
+
+
 def verificar_ficha(ficha: str, registro: list[dict]) -> tuple[str, list[str]]:
     """Control anti-alucinación hecho por código, no por el LLM.
 
@@ -227,22 +255,8 @@ def verificar_ficha(ficha: str, registro: list[dict]) -> tuple[str, list[str]]:
     - Si no se guardó con guardar_ficha, se avisa (la ficha es la respuesta final del agente).
     Lo que no se puede verificar se marca en la propia ficha y vuelve como advertencia.
     """
-    validas = {_normalizar_cita(c) for r in registro if r["herramienta"] == "consultar_ley_21719"
-               for c in r["resultados"]}
-    articulos_validos = {_numero_articulo(m) for v in validas for m in re.findall(r"art\. ([0-9]+(?: [a-z]+)?)", v)}
-    advertencias, inventadas = [], []
-    for cita_ficha in dict.fromkeys(re.findall(r"\[([^\[\]]+)\]", _normalizar_cita(ficha))):
-        if not re.search(r"(?i)\b(ley|art)", cita_ficha):
-            continue                                           # corchetes que no son citas legales
-        # Vale si es la cita devuelta (el modelo suele recortar "…, texto según la Ley 21.719") …
-        if any(v.startswith(cita_ficha.strip().rstrip(" .,")) for v in validas):
-            continue
-        # … o si todos los artículos que nombra, en cualquier formato, fueron devueltos por la búsqueda.
-        numeros = [_numero_articulo(" ".join(p for p in m if p)) for m in
-                   re.findall(r"(?i)art(?:[íi]culo|\.)?\s*([0-9]+)\s*[°º]?\s*(bis|ter|quater|quinquies|sexies)?", cita_ficha)]
-        if numeros and all(n in articulos_validos for n in numeros):
-            continue
-        inventadas.append(cita_ficha.strip()[:90])
+    _, inventadas = clasificar_citas(ficha, registro)
+    advertencias: list[str] = []
     if inventadas:
         advertencias.append(f"{len(inventadas)} cita(s) de la ficha no vienen de la búsqueda en la ley: "
                             + "; ".join(inventadas[:3]))
